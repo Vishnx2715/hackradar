@@ -1453,7 +1453,7 @@ export default function App() {
       {mode && (
         <Modal
           key={mode}
-          wide={mode === "compare"}
+          wide={mode === "compare" || mode === "members"}
           title={
             (
               {
@@ -2133,20 +2133,288 @@ function TeamForm({
   children,
 }: FormProps & { original: Member[]; save: (m: Member[]) => void }) {
   const [m, set] = useState(original);
+  const [filter, search] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [editId, setEditId] = useState("");
+  const [draft, setDraft] = useState<Member>({
+    id: "",
+    name: "",
+    role: "Member",
+    email: "",
+    college: "",
+  });
+  const [formErr, setFormErr] = useState("");
+  const q = filter.trim().toLowerCase();
+  const visible = m.filter((x) =>
+    [x.name, x.role, x.email, x.college].join(" ").toLowerCase().includes(q),
+  );
+  function addMember() {
+    const clean = {
+      id: uid(),
+      name: draft.name.trim(),
+      role: draft.role.trim() || "Member",
+      email: draft.email.trim(),
+      college: draft.college.trim(),
+    };
+    if (!clean.name) {
+      setFormErr("Enter the member's name.");
+      return;
+    }
+    set([...m, clean]);
+    setDraft({ id: "", name: "", role: "Member", email: "", college: "" });
+    setFormErr("");
+    setAdding(false);
+    search("");
+  }
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (m.some((x) => !x.name.trim())) return;
+        if (m.some((x) => !x.name.trim())) {
+          setFormErr("Every team member needs a name.");
+          return;
+        }
         save(m);
       }}
     >
-      <div className="pad">
-        <p>
-          Add people to your directory. Each project keeps an independent copy
-          of its selected members.
+      <div className="pad teamPanel">
+        <p className="teamSub">
+          View, search, and manage everyone in your directory. Each project
+          keeps an independent copy of its selected members.
         </p>
-        <Roster members={m} change={set} />
+        <div className="teamToolbar">
+          <div className="search">
+            <Search />
+            <input
+              type="search"
+              aria-label="Search directory"
+              placeholder={
+                "Search " +
+                m.length +
+                (m.length === 1 ? " team member" : " team members")
+              }
+              value={filter}
+              onChange={(ev) => search(ev.target.value)}
+            />
+          </div>
+          <span className="teamCount">
+            {m.length} {m.length === 1 ? "member" : "members"}
+          </span>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              setAdding((v) => !v);
+              setEditId("");
+              setFormErr("");
+            }}
+          >
+            <UserRoundPlus />
+            {adding ? "Close form" : "Add member"}
+          </button>
+        </div>
+
+        {adding && (
+          <div className="teamAddBox">
+            <div className="formGrid">
+              <label>
+                Name *
+                <input
+                  type="text"
+                  maxLength={140}
+                  placeholder="Full name"
+                  value={draft.name}
+                  onChange={(ev) =>
+                    setDraft({ ...draft, name: ev.target.value })
+                  }
+                />
+              </label>
+              <label>
+                Role
+                <input
+                  type="text"
+                  maxLength={1000}
+                  placeholder="e.g. Developer, Designer"
+                  value={draft.role}
+                  onChange={(ev) =>
+                    setDraft({ ...draft, role: ev.target.value })
+                  }
+                />
+              </label>
+              <label>
+                Email
+                <input
+                  type="email"
+                  maxLength={1000}
+                  placeholder="name@example.com"
+                  value={draft.email}
+                  onChange={(ev) =>
+                    setDraft({ ...draft, email: ev.target.value })
+                  }
+                />
+              </label>
+              <label>
+                College / Organization
+                <input
+                  type="text"
+                  maxLength={1000}
+                  placeholder="College or company"
+                  value={draft.college}
+                  onChange={(ev) =>
+                    setDraft({ ...draft, college: ev.target.value })
+                  }
+                />
+              </label>
+            </div>
+            {formErr && <small className="warning">{formErr}</small>}
+            <div className="row" style={{ marginTop: 10 }}>
+              <button type="button" className="primary" onClick={addMember}>
+                <Check />
+                Add to team
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAdding(false);
+                  setFormErr("");
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="teamTableWrap">
+          <table className="teamTable">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Role</th>
+                <th>Email</th>
+                <th>College</th>
+                <th className="teamActCol">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((x) => {
+                const isEditing = editId === x.id;
+                const patch = (k: keyof Member, v: string) =>
+                  set(m.map((item) => (item.id === x.id ? { ...item, [k]: v } : item)));
+                const initials = x.name
+                  .trim()
+                  .split(/\s+/)
+                  .slice(0, 2)
+                  .map((w) => w[0])
+                  .join("")
+                  .toUpperCase();
+                return (
+                  <tr key={x.id}>
+                    <td>
+                      {isEditing ? (
+                        <input
+                          required
+                          maxLength={140}
+                          aria-label="Member name"
+                          value={x.name}
+                          onChange={(ev) => patch("name", ev.target.value)}
+                        />
+                      ) : (
+                        <div className="teamNameCell">
+                          <span className="teamAvatar">{initials || "?"}</span>
+                          <strong>{x.name}</strong>
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      {isEditing ? (
+                        <input
+                          maxLength={1000}
+                          aria-label="Member role"
+                          value={x.role}
+                          onChange={(ev) => patch("role", ev.target.value)}
+                        />
+                      ) : (
+                        <span className="tag t0">{x.role || "Member"}</span>
+                      )}
+                    </td>
+                    <td>
+                      {isEditing ? (
+                        <input
+                          type="email"
+                          maxLength={1000}
+                          aria-label="Member email"
+                          value={x.email}
+                          onChange={(ev) => patch("email", ev.target.value)}
+                        />
+                      ) : (
+                        <span className="teamMuted">{x.email || "—"}</span>
+                      )}
+                    </td>
+                    <td>
+                      {isEditing ? (
+                        <input
+                          maxLength={1000}
+                          aria-label="Member college"
+                          value={x.college}
+                          onChange={(ev) => patch("college", ev.target.value)}
+                        />
+                      ) : (
+                        <span>{x.college || "—"}</span>
+                      )}
+                    </td>
+                    <td className="teamActCol">
+                      <div className="teamRowBtns">
+                        {isEditing ? (
+                          <button
+                            type="button"
+                            className="icon"
+                            aria-label={"Done editing " + x.name}
+                            onClick={() => setEditId("")}
+                          >
+                            <Check />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="icon"
+                            aria-label={"Edit " + x.name}
+                            onClick={() => {
+                              setEditId(x.id);
+                              setAdding(false);
+                            }}
+                          >
+                            <Pencil />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="icon danger"
+                          aria-label={"Remove " + x.name}
+                          onClick={() => {
+                            set(m.filter((item) => item.id !== x.id));
+                            if (isEditing) setEditId("");
+                          }}
+                        >
+                          <Trash2 />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+              {!visible.length && (
+                <tr>
+                  <td colSpan={5} className="teamEmpty">
+                    {m.length
+                      ? "No team members match your search."
+                      : "No team members yet. Click “Add member” to get started."}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
       <div className="actions">
         {children}

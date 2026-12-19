@@ -2740,6 +2740,108 @@ progress {
   color: var(--muted);
   line-height: 1.35;
 }
+.teamPanel {
+  display: grid;
+  gap: 14px;
+}
+.teamSub {
+  margin: 0;
+  color: var(--muted);
+}
+.teamToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.teamToolbar .search {
+  flex: 1;
+  min-width: 210px;
+}
+.teamCount {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--muted);
+  background: #f3f4fa;
+  border: 1px solid #e4e6f2;
+  border-radius: 999px;
+  padding: 5px 12px;
+}
+.teamAddBox {
+  border: 1px solid #dfe2f2;
+  background: #f8f9fd;
+  border-radius: 14px;
+  padding: 14px;
+}
+.teamTableWrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid #e4e6f2;
+  border-radius: 14px;
+  background: #fff;
+}
+.teamTable {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 640px;
+  font-size: 0.9rem;
+}
+.teamTable th,
+.teamTable td {
+  text-align: left;
+  padding: 12px 14px;
+  border-bottom: 1px solid #eef0f7;
+  vertical-align: middle;
+}
+.teamTable thead th {
+  font-size: 0.76rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  background: #f8f9fd;
+  font-weight: 650;
+}
+.teamTable tbody tr:last-child td {
+  border-bottom: 0;
+}
+.teamTable td input {
+  width: 100%;
+  min-width: 110px;
+}
+.teamNameCell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.teamAvatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #4f46e5;
+  background: #eef0ff;
+  flex-shrink: 0;
+}
+.teamMuted {
+  color: var(--muted);
+}
+.teamActCol {
+  width: 92px;
+  text-align: right;
+}
+.teamRowBtns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.teamEmpty {
+  text-align: center !important;
+  color: var(--muted);
+  padding: 28px 16px !important;
+}
 @media (max-width: 520px) {
   .authRow {
     grid-template-columns: 1fr;
