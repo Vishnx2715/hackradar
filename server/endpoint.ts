@@ -21,16 +21,26 @@ export function endpoint(actions: Record<string, Handler>, manual = false) {
           return problem(400, "Unexpected query.");
         return await actions[request.method](request);
       } catch (err) {
-        const e = err as { name?: string; code?: string; message?: string };
-        const detail =
-          e?.message === "DATABASE_URL missing" ||
-          e?.message === "Invalid database URL"
-            ? e.message
+        const e = err as {
+          name?: string;
+          code?: string;
+          message?: string;
+          cause?: { name?: string; code?: string; message?: string };
+        };
+        const safe = (msg?: string) =>
+          msg
+            ? msg
+                .replace(/postgres(?:ql)?:\/\/\S+/gi, "[redacted-url]")
+                .replace(/\s+/g, " ")
+                .slice(0, 160)
             : undefined;
         console.error("HackRadar API request failed", {
           name: e?.name,
           code: e?.code,
-          detail,
+          causeName: e?.cause?.name,
+          causeCode: e?.cause?.code,
+          causeMessage: safe(e?.cause?.message),
+          message: safe(e?.message),
         });
         return problem(
           503,
