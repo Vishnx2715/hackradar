@@ -1,0 +1,37 @@
+{
+  "name": "hackradar",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test tests/tracker.test.mjs tests/catalog.test.ts tests/feeds.test.ts tests/security.test.mjs",
+    "check": "npm run typecheck && npm run build && npm test",
+    "dev": "npm run build && npm start",
+    "start": "node scripts/local-invite.mjs && node --env-file=.env.local --import tsx scripts/local.mjs",
+    "db:import": "node --env-file=.env.local --import tsx scripts/import-d1.mjs"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "drizzle-orm": "0.45.2",
+    "zod": "4.6.7",
+    "lucide-react": "1.31.0",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.19",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "tsx": "4.22.1",
+    "typescript": "5.9.3",
+    "esbuild": "0.28.2",
+    "prettier": "3.8.3",
+    "@electric-sql/pglite": "0.6.3",
+    "@types/pg": "^8.15.5"
+  }
+}

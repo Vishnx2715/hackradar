@@ -1,0 +1,12 @@
+.env*
+.dev.vars*
+.local/
+.wrangler/
+*.d1.json
+*.dump
+*.backup
+*.pem
+*.key
+*.sqlite*
+*.zip
+*.db

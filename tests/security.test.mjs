@@ -1,0 +1,394 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { localDb } from "../scripts/database.mjs";
+import { serve } from "../scripts/router.mjs";
+import { refreshAfter } from "../app/timing.ts";
+import { randomUUID } from "node:crypto";
+import { readFile, readdir } from "node:fs/promises";
+
+let db, invite, first, second;
+const endpoint = "https://app.example.test";
+const password = randomUUID();
+const request = (
+  path,
+  cookie = "",
+  body,
+  extra = {},
+  method = body === undefined ? "GET" : "POST",
+) =>
+  serve(
+    new Request(endpoint + path, {
+      method,
+      headers: {
+        "content-type": "application/json",
+        origin: endpoint,
+        cookie,
+        ...extra,
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: "manual",
+    }),
+  );
+const signup = (name, fields = {}) =>
+  request("/api/auth/register", "", {
+    name,
+    email: name + "@example.org",
+    password,
+    invite,
+    ...fields,
+  });
+async function account(name) {
+  const r = await signup(name);
+  assert.equal(r.status, 201);
+  const h = r.headers.get("set-cookie");
+  for (const flag of ["Secure", "HttpOnly", "SameSite=Lax"])
+    assert.ok(h.includes(flag));
+  return h.split(";")[0];
+}
+before(async () => {
+  invite = randomUUID();
+  process.env.SIGNUP_INVITE = invite;
+  db = await localDb();
+  await db.query("INSERT INTO hackradar.boards VALUES ($1,$2,$3)", [
+    "team",
+    1,
+    JSON.stringify({ private: "legacy" }),
+  ]);
+  first = await account("Alice");
+  second = await account("Bobby");
+});
+after(async () => {
+  await db?.close();
+});
+test("Private routes require sessions. Unlisted routes and configuration files stay unavailable", async () => {
+  for (const path of [
+    "/api/auth/me",
+    "/api/board",
+    "/api/discover",
+    "/api/review",
+  ])
+    assert.equal((await request(path)).status, 401);
+  for (const path of [
+    "/admin",
+    "/api/admin",
+    "/.env",
+    "/.git/config",
+    "/wrangler.json",
+    "/api/board/123",
+    "/server/endpoint.ts",
+    "/api/key",
+  ])
+    assert.equal((await request(path, first)).status, 404);
+  assert.equal((await request("/")).status, 200); // Public shell, private data requires a session.
+  assert.equal(
+    (await request("/api/board", "", undefined, { "x-api-key": invite }))
+      .status,
+    401,
+  );
+  assert.equal((await request("/api/board?user=other", first)).status, 400);
+});
+test("Signup is invitation only and rejects privilege fields", async () => {
+  assert.equal((await signup("Carol", { invite: "invalid" })).status, 403);
+  assert.equal((await signup("Carol", { invite: undefined })).status, 400);
+  assert.equal((await signup("Carol", { role: "admin" })).status, 400);
+  assert.equal((await signup("Carol", { isAdmin: true })).status, 400);
+  assert.equal((await signup("Alice")).status, 409);
+});
+test("Independent boards, isolated legacy data, stale writes and literal punctuation", async () => {
+  const a = await (await request("/api/board", first)).json();
+  const b = await (await request("/api/board", second)).json();
+  assert.equal(a.board.profile.name, "Alice");
+  assert.equal(b.board.profile.name, "Bobby");
+  assert.notEqual(a.owner, b.owner);
+  const note = "O'Connor & Sons <design> — 2027";
+  a.board.profile.college = note;
+  const save = (session, obj) => request("/api/board", session, obj, {}, "PUT");
+  assert.equal((await save(second, a)).status, 409);
+  assert.equal((await save(first, a)).status, 200);
+  assert.equal((await save(first, a)).status, 409);
+  assert.equal(
+    (await (await request("/api/board", first)).json()).board.profile.college,
+    note,
+  );
+  assert.equal(
+    (await (await request("/api/board", second)).json()).board.profile.college,
+    "",
+  );
+  assert.equal(
+    (
+      await db.query("SELECT payload FROM hackradar.boards WHERE id=$1", [
+        "team",
+      ])
+    ).rows[0].payload,
+    JSON.stringify({ private: "legacy" }),
+  );
+  b.board.events[0].link = "data:text/plain,invalid";
+  assert.equal((await save(second, b)).status, 400);
+});
+test("Review permission depends on server assignment only", async () => {
+  assert.equal((await request("/api/review", first)).status, 403);
+  assert.equal((await request("/api/review", first, {})).status, 403);
+  const { user } = await (await request("/api/auth/me", first)).json();
+  assert.equal(user.passwordHash, undefined);
+  await db.query("INSERT INTO hackradar.reviewers(user_id) VALUES ($1)", [
+    user.id,
+  ]);
+  assert.equal((await request("/api/review", first)).status, 200);
+  assert.equal((await request("/api/review", first, {})).status, 422);
+  assert.equal((await request("/api/review", second)).status, 403);
+});
+test("Origin, body size and content type enforced", async () => {
+  assert.equal(
+    (
+      await request(
+        "/api/auth/logout",
+        first,
+        {},
+        { origin: "https://other.example.test" },
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    (await request("/api/auth/login", "", {}, { "content-type": "text/plain" }))
+      .status,
+    415,
+  );
+  assert.equal(
+    (await request("/api/auth/login", "", { text: "a".repeat(5000) })).status,
+    413,
+  );
+  assert.equal((await request("/api/auth/login", "", null)).status, 400);
+  assert.equal(
+    (await request("/api/board", "hackradar_session=bad%")).status,
+    401,
+  );
+});
+test("Script policy and client files exclude server secrets", async () => {
+  const response = await request("/login");
+  assert.match(
+    response.headers.get("Content-Security-Policy"),
+    /script-src 'self';/,
+  );
+  assert.equal(response.headers.get("X-Frame-Options"), "DENY");
+  assert.match(response.headers.get("Cache-Control"), /no-store/);
+  for (const name of await readdir("dist/client/assets")) {
+    const content = await readFile("dist/client/assets/" + name, "utf8");
+    for (const marker of [
+      invite,
+      "SIGNUP_INVITE",
+      "password_hash",
+      "DATABASE_URL",
+      "SUPABASE_DB_CA",
+      "postgresql://",
+    ])
+      assert.equal(content.includes(marker), false);
+  }
+});
+test("No scheduled jobs. Exact 12-hour and manual timing boundaries", async () => {
+  const config = JSON.parse(await readFile("vercel.json", "utf8"));
+  assert.equal(config.crons, undefined);
+  const at = Date.parse("2026-12-19T14:30:00Z");
+  const report = { attempt: "2026-12-19T20:00", success: "2026-12-19T20:00" };
+  assert.equal(refreshAfter(report), at + 43200000);
+  assert.equal(refreshAfter(report, true), at + 60000);
+  assert.equal(
+    refreshAfter({ ...report, attemptMs: at + 43000000 }),
+    at + 43300000,
+  );
+  assert.equal(refreshAfter({ attempt: "", success: "" }), 0);
+});
+test("Concurrent visitors share a single scan, errors keep private state, and failed scans back off", async () => {
+  const before = await (await request("/api/board", first)).json();
+  const nativeFetch = globalThis.fetch;
+  let hits = 0;
+  globalThis.fetch = async () => {
+    hits++;
+    return new Response("offline", { status: 503 });
+  };
+  try {
+    const post = (session) =>
+      request("/api/discover", session, {}).then((r) => r.json());
+    const result = await Promise.all([post(first), post(second)]);
+    assert.equal(result.filter((r) => r.result === "checked").length, 1);
+    assert.ok(result.some((r) => ["busy", "cached"].includes(r.result)));
+    const feed = await (await request("/api/discover", first)).json();
+    assert.ok(feed.report.attemptMs);
+    assert.equal(feed.report.success, "");
+    assert.ok(feed.report.unavailable > 0);
+    assert.ok(hits > 0);
+    const count = hits;
+    assert.equal((await post(first)).result, "cached");
+    assert.equal(hits, count);
+    assert.deepEqual(
+      (await (await request("/api/board", first)).json()).board,
+      before.board,
+    );
+  } finally {
+    globalThis.fetch = nativeFetch;
+  }
+});
+test("A second account reads the shared fresh cache. Manual bypass respects cooldown. 12-hour-old cache triggers a new scan", async () => {
+  const post = async (session, manual = false) =>
+    (
+      await request("/api/discover" + (manual ? "?manual=1" : ""), session, {})
+    ).json();
+  const nativeFetch = globalThis.fetch;
+  const setAge = async (age) => {
+    const row = (
+      await db.query(
+        "SELECT payload FROM hackradar.boards WHERE id='public-feed-v3'",
+      )
+    ).rows[0];
+    const state = JSON.parse(row.payload);
+    state.report.successMs = state.report.attemptMs = Date.now() - age;
+    state.report.success = state.report.attempt;
+    await db.query(
+      "UPDATE hackradar.boards SET payload=$1 WHERE id='public-feed-v3'",
+      [JSON.stringify(state)],
+    );
+    await db.query("DELETE FROM hackradar.rate_limits");
+  };
+  let hits = 0;
+  globalThis.fetch = async () => {
+    hits++;
+    return new Response("offline", { status: 503 });
+  };
+  try {
+    await setAge(43140000);
+    assert.equal((await post(second)).result, "cached");
+    assert.equal(hits, 0);
+    assert.equal((await post(first, true)).result, "checked");
+    const count = hits;
+    assert.ok(count > 0);
+    assert.equal((await post(second, true)).result, "cooldown");
+    assert.equal(hits, count);
+    await setAge(43200000);
+    assert.equal((await post(second)).result, "checked");
+    assert.ok(hits > count);
+    assert.equal((await request("/api/discover?manual=1", "", {})).status, 401);
+  } finally {
+    globalThis.fetch = nativeFetch;
+  }
+});
+test("Verified scan starts a 12-hour window. Reopening reads cached events without provider requests", async () => {
+  const orig = globalThis.fetch;
+  const input = JSON.parse(await readFile("tests/devpost.json", "utf8"))[6];
+  const listing = {
+    ...input,
+    id: 99012,
+    url: "https://student-build.devpost.com/",
+    title: "Student Build",
+    submission_period_dates: "Dec 15 - 26, 2026",
+  };
+  const html =
+    "<h1>Student Build</h1> Deadline: Dec 26, 2026 @ 5:00pm EST <a>Join hackathon</a> <h3>Who can participate</h3> Ages 13+ only Students only All countries/territories, excluding standard exceptions View full rules Online | Public";
+  const realNow = Date.now;
+  const base = Date.parse("2026-12-18T12:00:00Z");
+  await db.query("DELETE FROM hackradar.boards WHERE id='public-feed-v3'");
+  await db.query("DELETE FROM hackradar.rate_limits");
+  let calls = 0;
+  try {
+    Date.now = () => base;
+    const session = await account("Timekeeper");
+    globalThis.fetch = async (url) => {
+      calls++;
+      if (url.includes("/api/"))
+        return Response.json({ hackathons: [listing] });
+      if (url === listing.url) return new Response(html);
+      return new Response(null, { status: 503 });
+    };
+    const post = async (manual = false) =>
+      (
+        await request(
+          "/api/discover" + (manual ? "?manual=1" : ""),
+          session,
+          {},
+        )
+      ).json();
+    const first = await post();
+    assert.equal(first.report.verified, 1);
+    assert.equal(first.report.successMs, base);
+    assert.equal(first.events[0].deadline, "");
+    assert.equal(first.events[0].submissionTime, "03:30");
+    const previous = calls;
+    Date.now = () => base + 43199999;
+    assert.equal((await post()).result, "cached");
+    assert.equal(calls, previous);
+    Date.now = () => base + 43200000;
+    assert.equal((await post()).result, "checked");
+    assert.ok(calls > previous);
+  } finally {
+    Date.now = realNow;
+    globalThis.fetch = orig;
+  }
+});
+test("Transfer validates owner, excludes shared data and upgrades imported password on login", async () => {
+  const { parseBackup, insertBackup } = await import("../scripts/transfer.mjs");
+  const { getDb } = await import("../db/index.ts");
+  const { pbkdf2Sync, randomBytes } = await import("node:crypto");
+  const salt = randomBytes(16);
+  const hash = [
+    "pbkdf2",
+    100000,
+    salt.toString("hex"),
+    pbkdf2Sync(password, salt, 100000, 32, "sha256").toString("hex"),
+  ].join("$");
+  const id = randomUUID(),
+    email = "legacy@example.org";
+  const payload = JSON.stringify(
+    (await (await request("/api/board", second)).json()).board,
+  );
+  const json = (key) =>
+    JSON.stringify([
+      {
+        success: true,
+        results: [
+          {
+            id,
+            email,
+            role: "admin",
+            name: "Existing",
+            college: "",
+            team: "",
+            created_at: new Date().toISOString(),
+            password_hash: hash,
+            board_id: key,
+            payload,
+          },
+        ],
+      },
+    ]);
+  assert.throws(() => parseBackup(json("team"), id));
+  assert.throws(() => parseBackup(json("user:" + id), randomUUID()));
+  const record = parseBackup(json("user:" + id), id);
+  await insertBackup(getDb(), record);
+  await assert.rejects(insertBackup(getDb(), record));
+  const login = await request("/api/auth/login", "", { email, password });
+  assert.equal(login.status, 200);
+  const session = login.headers.get("set-cookie").split(";")[0];
+  assert.equal((await request("/api/review", session)).status, 403);
+  assert.equal((await (await request("/api/board", session)).json()).owner, id);
+  const after = (
+    await db.query("SELECT password_hash FROM hackradar.users WHERE id=$1", [
+      id,
+    ])
+  ).rows[0];
+  assert.ok(after.password_hash.startsWith("pbkdf2$600000$"));
+});
+test("Login, logout, expiry and request limits", async () => {
+  const res = await request("/api/auth/login", "", {
+    email: "Alice@example.org",
+    password,
+  });
+  assert.equal(res.status, 200);
+  const cookie = res.headers.get("set-cookie").split(";")[0];
+  assert.equal((await request("/api/auth/logout", cookie, {})).status, 200);
+  assert.equal((await request("/api/auth/me", cookie)).status, 401);
+  await db.query("UPDATE hackradar.sessions SET expires_at=$1", [1]);
+  assert.equal((await request("/api/auth/me", second)).status, 401);
+  for (let n = 0; n < 13; n++) {
+    const response = await request("/api/auth/register", "", {});
+    if (n === 12) assert.equal(response.status, 429);
+  }
+});
