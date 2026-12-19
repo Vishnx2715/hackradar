@@ -20,8 +20,18 @@ export function endpoint(actions: Record<string, Handler>, manual = false) {
         )
           return problem(400, "Unexpected query.");
         return await actions[request.method](request);
-      } catch {
-        console.error("HackRadar API request failed");
+      } catch (err) {
+        const e = err as { name?: string; code?: string; message?: string };
+        const detail =
+          e?.message === "DATABASE_URL missing" ||
+          e?.message === "Invalid database URL"
+            ? e.message
+            : undefined;
+        console.error("HackRadar API request failed", {
+          name: e?.name,
+          code: e?.code,
+          detail,
+        });
         return problem(
           503,
           "Service unavailable. Check database setup or retry.",
