@@ -36,8 +36,8 @@ const signup = (name, fields = {}) =>
     password,
     ...fields,
   });
-async function account(name) {
-  const r = await signup(name);
+async function account(name, fields = {}) {
+  const r = await signup(name, fields);
   assert.equal(r.status, 201);
   const h = r.headers.get("set-cookie");
   for (const flag of ["Secure", "HttpOnly", "SameSite=Lax"])
@@ -125,6 +125,46 @@ test("Independent boards, isolated legacy data, stale writes and literal punctua
   );
   b.board.events[0].link = "data:text/plain,invalid";
   assert.equal((await save(second, b)).status, 400);
+});
+test("Only admin email can edit event listings, manage team directory, or review feed", async () => {
+  const nonAdmin = await (await request("/api/board", first)).json();
+  assert.equal(nonAdmin.isAdmin, false);
+
+  // Non-admin can update personal/resume profile fields
+  nonAdmin.board.profile.skills = "React, TypeScript, Node";
+  nonAdmin.board.profile.github = "https://github.com/alice";
+  const okSave = await request("/api/board", first, nonAdmin, {}, "PUT");
+  assert.equal(okSave.status, 200);
+  const refreshed = await (await request("/api/board", first)).json();
+  assert.equal(refreshed.board.profile.skills, "React, TypeScript, Node");
+
+  // Non-admin cannot modify event listings or team directory
+  const badEvent = structuredClone(refreshed);
+  badEvent.board.events[0].name = "Tampered Name";
+  assert.equal((await request("/api/board", first, badEvent, {}, "PUT")).status, 403);
+  const badTeam = structuredClone(refreshed);
+  badTeam.board.members = [
+    { id: "m1", name: "Bob", role: "Dev", email: "", college: "" },
+  ];
+  assert.equal((await request("/api/board", first, badTeam, {}, "PUT")).status, 403);
+
+  // Admin account gets isAdmin=true and full access
+  const adminSession = await account("Vishnu", {
+    email: "vishnuvardhanvn27@gmail.com",
+  });
+  const adminMe = await (await request("/api/auth/me", adminSession)).json();
+  assert.equal(adminMe.isAdmin, true);
+  assert.equal((await request("/api/review", adminSession)).status, 200);
+
+  const adminBoard = await (await request("/api/board", adminSession)).json();
+  assert.equal(adminBoard.isAdmin, true);
+  adminBoard.board.members = [
+    { id: "m1", name: "Teammate One", role: "Dev", email: "", college: "" },
+  ];
+  assert.equal(
+    (await request("/api/board", adminSession, adminBoard, {}, "PUT")).status,
+    200,
+  );
 });
 test("Review permission depends on server assignment only", async () => {
   assert.equal((await request("/api/review", first)).status, 403);

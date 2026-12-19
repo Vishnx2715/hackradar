@@ -2,7 +2,16 @@ import { z } from "zod";
 const s = z.string().max(1000),
   name = z.string().trim().min(1).max(140),
   date = z.string().date().or(z.literal("")),
-  long = z.string().max(20000);
+  long = z.string().max(20000),
+  optUrl = z
+    .string()
+    .trim()
+    .max(1000)
+    .refine(
+      (v) => !v || /^https?:\/\/\S+$/i.test(v),
+      "Use a valid http:// or https:// URL.",
+    )
+    .default("");
 const event = z.object({
   id: name,
   name,
@@ -80,6 +89,16 @@ export const schema = z.object({
       team: s.default(""),
       college: s.default(""),
       role: s.default(""),
+      phone: s.default(""),
+      location: s.default(""),
+      bio: z.string().max(4000).default(""),
+      skills: s.default(""),
+      education: s.default(""),
+      experience: z.string().max(4000).default(""),
+      github: optUrl,
+      linkedin: optUrl,
+      portfolio: optUrl,
+      resumeUrl: optUrl,
     })
     .prefault({}),
   muted: z.array(z.string().max(2048)).default([]),
@@ -150,7 +169,23 @@ const students = "Undergraduate and postgraduate students";
 export const initial: Board = {
   members: [],
   muted: [],
-  profile: { name: "", team: "", college: "", email: "", role: "" },
+  profile: {
+    name: "",
+    team: "",
+    college: "",
+    email: "",
+    role: "",
+    phone: "",
+    location: "",
+    bio: "",
+    skills: "",
+    education: "",
+    experience: "",
+    github: "",
+    linkedin: "",
+    portfolio: "",
+    resumeUrl: "",
+  },
   events: [
     {
       ...open,

@@ -447,7 +447,8 @@ export default function App() {
   const [report, setReport] = useState<Report>(),
     [syncing, setSyncing] = useState(false),
     [syncError, setSyncError] = useState(""),
-    [accountEmail, setAccountEmail] = useState("");
+    [accountEmail, setAccountEmail] = useState(""),
+    [isAdmin, setIsAdmin] = useState(false);
   const lock = useRef(false),
     recent = useRef<Hack[]>([]);
   const events = records.filter(
@@ -668,6 +669,7 @@ export default function App() {
       const data = (await res.json()) as {
         owner: string;
         accountEmail: string;
+        isAdmin?: boolean;
         board: Board;
         revision: number;
         report?: Report;
@@ -675,6 +677,7 @@ export default function App() {
       if (!data.owner) throw Error();
       owner.current = data.owner;
       setAccountEmail(data.accountEmail);
+      setIsAdmin(Boolean(data.isAdmin));
       setReport((data as { report?: Report }).report);
       setBoard(data.board);
       rev.current = data.revision;
@@ -727,6 +730,13 @@ export default function App() {
     }
   }
   function show(m: string, eventId = id) {
+    if (
+      !isAdmin &&
+      ["add", "edit", "remove", "members", "restore"].includes(m)
+    ) {
+      setError("Only the administrator can make this change.");
+      return;
+    }
     setError("");
     setId(eventId);
     setMode(m);
@@ -832,13 +842,15 @@ export default function App() {
                     <UserRound />
                     Edit profile
                   </button>
-                  <button
-                    onClick={() => show("members")}
-                    disabled={!ready || editing}
-                  >
-                    <Users />
-                    Manage team
-                  </button>
+                  {isAdmin && (
+                    <button
+                      onClick={() => show("members")}
+                      disabled={!ready || editing}
+                    >
+                      <Users />
+                      Manage team
+                    </button>
+                  )}
                   <button
                     onClick={() => {
                       setMenu(false);
@@ -856,13 +868,15 @@ export default function App() {
                     <Radio />
                     Feed activity
                   </button>
-                  <button
-                    onClick={() => show("restore")}
-                    disabled={!ready || editing}
-                  >
-                    <Upload />
-                    Restore data
-                  </button>
+                  {isAdmin && (
+                    <button
+                      onClick={() => show("restore")}
+                      disabled={!ready || editing}
+                    >
+                      <Upload />
+                      Restore data
+                    </button>
+                  )}
                   <button onClick={exportData} disabled={!ready}>
                     <Download />
                     Export data
@@ -924,10 +938,12 @@ export default function App() {
                 </span>
               </div>
               <div className="row">
-                <button className="primary" onClick={() => show("add", "")}>
-                  <Plus />
-                  Add event
-                </button>
+                {isAdmin && (
+                  <button className="primary" onClick={() => show("add", "")}>
+                    <Plus />
+                    Add event
+                  </button>
+                )}
                 <button
                   onClick={() => {
                     setSelection(
@@ -1348,10 +1364,12 @@ export default function App() {
                 <h1>Submission workspace</h1>
               </div>
               <div className="row">
-                <button onClick={() => show("members")}>
-                  <Users />
-                  Team members
-                </button>
+                {isAdmin && (
+                  <button onClick={() => show("members")}>
+                    <Users />
+                    Team members
+                  </button>
+                )}
                 <button className="primary" onClick={() => show("choose")}>
                   <Plus />
                   New project
@@ -1564,10 +1582,12 @@ export default function App() {
               {events.length === projects.length && (
                 <p>All tracked events already have a project.</p>
               )}
-              <button onClick={() => show("add", "")}>
-                <Plus />
-                Add event
-              </button>
+              {isAdmin && (
+                <button onClick={() => show("add", "")}>
+                  <Plus />
+                  Add event
+                </button>
+              )}
             </div>
           )}
           {mode === "details" && current && (
@@ -1582,18 +1602,22 @@ export default function App() {
               </div>
               <Details e={current} now={now} />
               <div className="actions">
-                <button
-                  title="Delete event"
-                  aria-label="Delete event"
-                  className="danger left"
-                  onClick={() => show("remove")}
-                >
-                  <Trash2 />
-                </button>
-                <button onClick={() => show("edit")}>
-                  <Pencil />
-                  Edit
-                </button>
+                {isAdmin && (
+                  <>
+                    <button
+                      title="Delete event"
+                      aria-label="Delete event"
+                      className="danger left"
+                      onClick={() => show("remove")}
+                    >
+                      <Trash2 />
+                    </button>
+                    <button onClick={() => show("edit")}>
+                      <Pencil />
+                      Edit
+                    </button>
+                  </>
+                )}
                 <button className="primary" onClick={() => goProject(id)}>
                   <FolderKanban />
                   {project ? "Open project" : "Plan registration"}
@@ -2415,20 +2439,78 @@ function ProfileForm({
             <small>{profile.team || "No team name set"}</small>
           </div>
         </div>
+        <h3 className="full">Personal details</h3>
         {(
           [
-            ["name", "Your name"],
-            ["team", "Team name"],
-            ["role", "Your role"],
-            ["email", "Email"],
-            ["college", "College or organization"],
+            ["name", "Full name", "text"],
+            ["email", "Email", "email"],
+            ["phone", "Phone number", "tel"],
+            ["location", "City / Location", "text"],
+            ["role", "Primary role", "text"],
+            ["team", "Default team name", "text"],
+            ["college", "College or organization", "text"],
+            ["education", "Degree & graduation year", "text"],
           ] as const
-        ).map(([key, label]) => (
-          <label className={key === "college" ? "full" : ""} key={key}>
+        ).map(([key, label, type]) => (
+          <label
+            className={key === "college" || key === "education" ? "full" : ""}
+            key={key}
+          >
             {label}
             <input
-              maxLength={140}
-              type={key === "email" ? "email" : "text"}
+              maxLength={key === "college" || key === "education" ? 1000 : 140}
+              type={type}
+              value={profile[key]}
+              onChange={(ev) => set({ ...profile, [key]: ev.target.value })}
+              onBlur={() => set({ ...profile, [key]: profile[key].trim() })}
+            />
+          </label>
+        ))}
+        <h3 className="full">Resume &amp; links</h3>
+        <label className="full">
+          Short bio / summary
+          <textarea
+            maxLength={4000}
+            rows={3}
+            placeholder="Brief intro about what you build and your hackathon strengths"
+            value={profile.bio}
+            onChange={(ev) => set({ ...profile, bio: ev.target.value })}
+          />
+        </label>
+        <label className="full">
+          Skills
+          <input
+            maxLength={1000}
+            type="text"
+            placeholder="e.g. React, Python, AI/ML, IoT, Figma"
+            value={profile.skills}
+            onChange={(ev) => set({ ...profile, skills: ev.target.value })}
+          />
+        </label>
+        <label className="full">
+          Experience / achievements
+          <textarea
+            maxLength={4000}
+            rows={3}
+            placeholder="Past hackathons, internships, awards, or key projects"
+            value={profile.experience}
+            onChange={(ev) => set({ ...profile, experience: ev.target.value })}
+          />
+        </label>
+        {(
+          [
+            ["github", "GitHub URL", "https://github.com/username"],
+            ["linkedin", "LinkedIn URL", "https://linkedin.com/in/username"],
+            ["portfolio", "Portfolio URL", "https://yoursite.dev"],
+            ["resumeUrl", "Resume link (Drive / PDF)", "https://..."],
+          ] as const
+        ).map(([key, label, placeholder]) => (
+          <label key={key}>
+            {label}
+            <input
+              maxLength={1000}
+              type="url"
+              placeholder={placeholder}
               value={profile[key]}
               onChange={(ev) => set({ ...profile, [key]: ev.target.value })}
               onBlur={() => set({ ...profile, [key]: profile[key].trim() })}

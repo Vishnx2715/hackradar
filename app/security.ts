@@ -81,9 +81,16 @@ export async function authBudget(request: Request, type: "login" | "join") {
   return take(type + ":ip:" + ip, type === "login" ? 40 : 12, 900);
 }
 
+export const ADMIN_EMAIL = "vishnuvardhanvn27@gmail.com";
+
+export function isAdminEmail(email?: string | null) {
+  return email?.trim().toLowerCase() === ADMIN_EMAIL;
+}
+
 export async function requireReviewer(request: Request) {
   const user = await getSessionUser(request);
   if (!user) return unauthorizedResponse();
+  if (isAdminEmail(user.email)) return null;
   const [allowed] = await getDb()
     .select()
     .from(reviewers)

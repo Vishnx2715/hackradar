@@ -1,4 +1,4 @@
-import { jsonInput, problem } from "../../security.js";
+import { isAdminEmail, jsonInput, problem } from "../../security.js";
 import { getSessionUser, unauthorizedResponse } from "../../auth.js";
 import { readCache } from "../../sync.js";
 import { upgrade, mergeFeed } from "../../catalog.js";
@@ -19,11 +19,15 @@ export async function GET(req: Request) {
   const board = upgrade(
     row
       ? JSON.parse(row.payload)
-      : { ...initial, profile: { name, role, college, email, team } },
+      : {
+          ...initial,
+          profile: { ...initial.profile, name, role, college, email, team },
+        },
   );
   return reply({
     owner: user.id,
     accountEmail: email,
+    isAdmin: isAdminEmail(email),
     revision: row?.revision || 0,
     board: mergeFeed(board, cache.events),
     report: cache.report,
@@ -71,8 +75,58 @@ export async function PUT(req: Request) {
       { error: "Check for duplicates, invalid dates or missing events." },
       400,
     );
-  const db = getDb(),
-    next = { revision: revision + 1, payload: JSON.stringify(result.data) };
+  const db = getDb();
+  const admin = isAdminEmail(user.email);
+  if (!admin) {
+    const [existingRow] = await db
+      .select()
+      .from(boards)
+      .where(eq(boards.id, key));
+    const { cache } = await readCache();
+    const baseline = schema.parse(
+      mergeFeed(
+        upgrade(existingRow ? JSON.parse(existingRow.payload) : initial),
+        cache.events,
+      ),
+    );
+    const stable = (value: unknown): string => {
+      if (Array.isArray(value)) return "[" + value.map(stable).join(",") + "]";
+      if (value && typeof value === "object") {
+        const obj = value as Record<string, unknown>;
+        return (
+          "{" +
+          Object.keys(obj)
+            .sort()
+            .filter((k) => obj[k] !== undefined)
+            .map((k) => JSON.stringify(k) + ":" + stable(obj[k]))
+            .join(",") +
+          "}"
+        );
+      }
+      return JSON.stringify(value);
+    };
+    const stripPersonal = (ev: (typeof events)[number]) => {
+      const { saved: _s, notes: _n, ...rest } = ev;
+      return rest;
+    };
+    const sameEvents =
+      events.length === baseline.events.length &&
+      events.every(
+        (ev, idx) =>
+          stable(stripPersonal(ev)) ===
+          stable(stripPersonal(baseline.events[idx])),
+      );
+    const sameMembers =
+      stable(result.data.members) === stable(baseline.members);
+    const sameMuted = stable(result.data.muted) === stable(baseline.muted);
+    if (!sameEvents || !sameMembers || !sameMuted) {
+      return problem(
+        403,
+        "Only the administrator can edit event listings or manage the team directory.",
+      );
+    }
+  }
+  const next = { revision: revision + 1, payload: JSON.stringify(result.data) };
   if (new TextEncoder().encode(next.payload).length > 1400000)
     return problem(413, "Workspace too large.");
   const saved =
