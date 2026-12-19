@@ -74,8 +74,14 @@ export default function LoginPage() {
         setError("Enter your full name.");
         return;
       }
-      if (password.trim().length < 15) {
-        setError("Password must be at least 15 characters.");
+      if (password.length < 8) {
+        setError("Password must be at least 8 characters.");
+        return;
+      }
+      if (!/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9]/.test(password)) {
+        setError(
+          "Password needs an uppercase letter, a lowercase letter, and a number.",
+        );
         return;
       }
       if (password !== confirmPassword) {
@@ -244,7 +250,7 @@ export default function LoginPage() {
                   }
                   placeholder={
                     mode === "register"
-                      ? "At least 15 characters"
+                      ? "8+ chars, A-Z, a-z, 0-9"
                       : "Enter your password"
                   }
                   value={password}

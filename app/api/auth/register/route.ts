@@ -37,12 +37,12 @@ const registerSchema = z
       .default(""),
     password: z
       .string()
-      .min(15, "Password must be at least 15 characters.")
+      .min(8, "Password must be at least 8 characters.")
+      .max(128, "Password is too long.")
       .refine(
-        (s) => s.trim().length >= 15,
-        "Use at least 15 characters excluding outer spaces.",
-      )
-      .max(128, "Password is too long."),
+        (s) => /[A-Z]/.test(s) && /[a-z]/.test(s) && /[0-9]/.test(s),
+        "Password needs an uppercase letter, a lowercase letter, and a number.",
+      ),
   })
   .strict();
 

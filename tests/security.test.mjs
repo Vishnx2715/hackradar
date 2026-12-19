@@ -8,7 +8,7 @@ import { readFile, readdir } from "node:fs/promises";
 
 let db, invite, first, second;
 const endpoint = "https://app.example.test";
-const password = randomUUID();
+const password = "Aa1" + randomUUID();
 const request = (
   path,
   cookie = "",
@@ -86,7 +86,11 @@ test("Private routes require sessions. Unlisted routes and configuration files s
   );
   assert.equal((await request("/api/board?user=other", first)).status, 400);
 });
-test("Signup rejects privilege fields and duplicate accounts", async () => {
+test("Signup rejects privilege fields, weak passwords and duplicate accounts", async () => {
+  assert.equal((await signup("Carol", { password: "short" })).status, 400);
+  assert.equal((await signup("Carol", { password: "lowercase123" })).status, 400);
+  assert.equal((await signup("Carol", { password: "UPPERCASE123" })).status, 400);
+  assert.equal((await signup("Carol", { password: "NoNumbersHere" })).status, 400);
   assert.equal((await signup("Carol", { role: "admin" })).status, 400);
   assert.equal((await signup("Carol", { isAdmin: true })).status, 400);
   assert.equal((await signup("Alice")).status, 409);
