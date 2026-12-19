@@ -34,7 +34,6 @@ const signup = (name, fields = {}) =>
     name,
     email: name + "@example.org",
     password,
-    invite,
     ...fields,
   });
 async function account(name) {
@@ -87,9 +86,7 @@ test("Private routes require sessions. Unlisted routes and configuration files s
   );
   assert.equal((await request("/api/board?user=other", first)).status, 400);
 });
-test("Signup is invitation only and rejects privilege fields", async () => {
-  assert.equal((await signup("Carol", { invite: "invalid" })).status, 403);
-  assert.equal((await signup("Carol", { invite: undefined })).status, 400);
+test("Signup rejects privilege fields and duplicate accounts", async () => {
   assert.equal((await signup("Carol", { role: "admin" })).status, 400);
   assert.equal((await signup("Carol", { isAdmin: true })).status, 400);
   assert.equal((await signup("Alice")).status, 409);

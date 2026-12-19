@@ -81,16 +81,6 @@ export async function authBudget(request: Request, type: "login" | "join") {
   return take(type + ":ip:" + ip, type === "login" ? 40 : 12, 900);
 }
 
-export async function inviteAccepted(candidate: string) {
-  const expected = process.env.SIGNUP_INVITE;
-  if (!expected || expected.length < 24 || expected.length > 128) return false;
-  const [a, b] = await Promise.all([hashToken(candidate), hashToken(expected)]);
-  let difference = 0;
-  for (let i = 0; i < a.length; i++)
-    difference |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return difference === 0;
-}
-
 export async function requireReviewer(request: Request) {
   const user = await getSessionUser(request);
   if (!user) return unauthorizedResponse();

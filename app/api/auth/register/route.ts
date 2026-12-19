@@ -1,9 +1,4 @@
-import {
-  jsonInput,
-  authBudget,
-  throttle,
-  inviteAccepted,
-} from "../../../security.js";
+import { jsonInput, authBudget, throttle } from "../../../security.js";
 import { getDb } from "../../../../db/index.js";
 import { users } from "../../../../db/schema.js";
 
@@ -12,7 +7,6 @@ import { createSession, hashPassword, normalizeEmail } from "../../../auth.js";
 
 const registerSchema = z
   .object({
-    invite: z.string().max(128),
     name: z
       .string()
       .trim()
@@ -73,12 +67,6 @@ export async function POST(req: Request) {
   const email = normalizeEmail(parsed.data.email);
   const { name, role, college, team, password } = parsed.data;
   const db = getDb();
-  if (!(await inviteAccepted(parsed.data.invite))) {
-    return reply(
-      { error: "Valid invitation required. Ask the workspace operator." },
-      403,
-    );
-  }
   const id = crypto.randomUUID();
   const passwordHash = await hashPassword(password);
   const createdAt = new Date().toISOString();

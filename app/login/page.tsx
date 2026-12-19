@@ -24,7 +24,6 @@ export default function LoginPage() {
   const [role, setRole] = useState("");
   const [college, setCollege] = useState("");
   const [team, setTeam] = useState("");
-  const [invite, setInvite] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -53,7 +52,6 @@ export default function LoginPage() {
 
   function switchMode(next: Mode) {
     setMode(next);
-    setInvite("");
     setShowPassword(false);
     setPassword("");
     setError("");
@@ -76,10 +74,6 @@ export default function LoginPage() {
         setError("Enter your full name.");
         return;
       }
-      if (!invite.trim()) {
-        setError("Enter your invitation code.");
-        return;
-      }
       if (password.trim().length < 15) {
         setError("Password must be at least 15 characters.");
         return;
@@ -96,7 +90,6 @@ export default function LoginPage() {
         mode === "register"
           ? {
               name: trimmedName,
-              invite: invite.trim(),
               email: trimmedEmail,
               role: role.trim(),
               college: college.trim(),
@@ -192,7 +185,7 @@ export default function LoginPage() {
             <p>
               {mode === "login"
                 ? "Access your private event tracker and projects."
-                : "Use the invitation code from your administrator."}
+                : "Set up your personal HackRadar workspace."}
             </p>
           </div>
 
@@ -204,42 +197,22 @@ export default function LoginPage() {
 
           <form className="authForm" onSubmit={handleSubmit} noValidate>
             {mode === "register" && (
-              <>
-                <label className="authField">
-                  <span>Full name</span>
-                  <div className="authInput">
-                    <UserRound aria-hidden="true" />
-                    <input
-                      type="text"
-                      name="name"
-                      autoComplete="name"
-                      placeholder="Your full name"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      disabled={busy}
-                      required
-                    />
-                  </div>
-                </label>
-
-                <label className="authField">
-                  <span>Invitation code</span>
-                  <div className="authInput">
-                    <ShieldCheck aria-hidden="true" />
-                    <input
-                      name="invite"
-                      type="password"
-                      autoComplete="off"
-                      maxLength={128}
-                      placeholder="Private signup code"
-                      required
-                      value={invite}
-                      onChange={(e) => setInvite(e.target.value)}
-                      disabled={busy}
-                    />
-                  </div>
-                </label>
-              </>
+              <label className="authField">
+                <span>Full name</span>
+                <div className="authInput">
+                  <UserRound aria-hidden="true" />
+                  <input
+                    type="text"
+                    name="name"
+                    autoComplete="name"
+                    placeholder="Your full name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    disabled={busy}
+                    required
+                  />
+                </div>
+              </label>
             )}
 
             <label className="authField">
