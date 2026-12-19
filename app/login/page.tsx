@@ -250,7 +250,7 @@ export default function LoginPage() {
                   }
                   placeholder={
                     mode === "register"
-                      ? "8+ chars, A-Z, a-z, 0-9"
+                      ? "Create a strong password"
                       : "Enter your password"
                   }
                   value={password}
@@ -267,6 +267,12 @@ export default function LoginPage() {
                   {showPassword ? <EyeOff /> : <Eye />}
                 </button>
               </div>
+              {mode === "register" && (
+                <small className="authHint">
+                  Use 8+ characters with an uppercase letter, lowercase letter,
+                  and number.
+                </small>
+              )}
             </label>
 
             {mode === "register" && (

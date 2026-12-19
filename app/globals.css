@@ -2735,6 +2735,11 @@ progress {
   color: var(--muted);
   font-size: 0.8rem;
 }
+.authHint {
+  font-size: 0.78rem;
+  color: var(--muted);
+  line-height: 1.35;
+}
 @media (max-width: 520px) {
   .authRow {
     grid-template-columns: 1fr;
