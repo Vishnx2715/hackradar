@@ -9,6 +9,7 @@ import {
   Search,
   MapPin,
   CalendarDays,
+  CalendarPlus,
   LayoutGrid,
   List,
   Layers,
@@ -81,6 +82,7 @@ import type { SyncResult } from "./timing";
 import type { Report } from "./feed";
 import { Globe } from "./globe";
 import { Directory, Switches, Discover, location, modes } from "./extras";
+import { calendarSlot, downloadIcs, googleCalendarUrl } from "./calendar";
 const uid = () => crypto.randomUUID();
 
 const fmt = (d: string, y = true) =>
@@ -363,6 +365,8 @@ function fields(e: Hack, now: string) {
   });
 }
 function Details({ e, now }: { e: Hack; now: string }) {
+  const gcal = googleCalendarUrl(e);
+  const slot = calendarSlot(e);
   return (
     <div className="pad">
       <div className="detailTitle">
@@ -371,6 +375,18 @@ function Details({ e, now }: { e: Hack; now: string }) {
           {e.name} <Verify e={e} />
         </h2>
       </div>
+      {slot && gcal && (
+        <div className="row" style={{ marginBottom: 14 }}>
+          <a href={gcal} target="_blank" rel="noreferrer" className="btn">
+            <CalendarPlus />
+            Google Calendar
+          </a>
+          <button type="button" onClick={() => downloadIcs(e)}>
+            <Download />
+            Download .ics
+          </button>
+        </div>
+      )}
       <dl>
         {fields(e, now).map(([k, v]) => (
           <div key={k}>
@@ -2018,18 +2034,26 @@ function Roster({
   change,
   pool,
   team = "",
+  profile,
 }: {
   members: Member[];
   change: (m: Member[]) => void;
   pool?: Member[];
   team?: string;
+  profile?: Board["profile"];
 }) {
   const [filter, search] = useState("");
   const range = limits(team);
   return (
     <div>
       {pool ? (
-        <Directory members={members} change={change} team={team} pool={pool} />
+        <Directory
+          members={members}
+          change={change}
+          team={team}
+          pool={pool}
+          profile={profile}
+        />
       ) : (
         <div className="search">
           <Search />
@@ -2353,6 +2377,7 @@ function ProjectEditor({
           <Roster
             members={p.members}
             team={e.team}
+            profile={board.profile}
             pool={
               board.profile.name &&
               !board.members.some(

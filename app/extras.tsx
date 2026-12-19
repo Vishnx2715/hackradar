@@ -16,7 +16,7 @@ import {
 import { refreshAfter } from "./timing";
 import { limits } from "./data";
 import type { Report } from "./feed";
-import type { Hack, Member } from "./data";
+import type { Board, Hack, Member } from "./data";
 export const modes = ["Online", "Offline", "Hybrid", "Unknown"] as const;
 export function location(e: Hack) {
   if (e.id === "impact" && e.venue.includes("Mumbai"))
@@ -234,11 +234,13 @@ export function Directory({
   pool,
   change,
   team,
+  profile,
 }: {
   members: Member[];
   pool: Member[];
   change: (m: Member[]) => void;
   team: string;
+  profile?: Board["profile"];
 }) {
   const [q, search] = useState(""),
     [copied, setCopy] = useState(""),
@@ -251,10 +253,30 @@ export function Directory({
       .toLowerCase()
       .includes(q.toLowerCase()),
   );
-  const text = members
-    .map((m) =>
-      [m.name, m.role, m.email, m.college].filter(Boolean).join(" · "),
-    )
+  const profileLines = profile
+    ? [
+        profile.phone && `Phone: ${profile.phone}`,
+        profile.location && `Location: ${profile.location}`,
+        profile.education && `Education: ${profile.education}`,
+        profile.skills && `Skills: ${profile.skills}`,
+        profile.github && `GitHub: ${profile.github}`,
+        profile.linkedin && `LinkedIn: ${profile.linkedin}`,
+        profile.portfolio && `Portfolio: ${profile.portfolio}`,
+        profile.resumeUrl && `Resume: ${profile.resumeUrl}`,
+      ].filter(Boolean)
+    : [];
+  const text = [
+    profile?.team ? `Team: ${profile.team}` : "",
+    "Participants:",
+    ...members.map((m, idx) => {
+      const line = [m.name, m.role, m.email, m.college]
+        .filter(Boolean)
+        .join(" · ");
+      return `${idx + 1}. ${line}`;
+    }),
+    ...(profileLines.length ? ["", "Lead / Profile details:", ...profileLines] : []),
+  ]
+    .filter((line, i, arr) => line !== "" || (i > 0 && arr[i - 1] !== ""))
     .join("\n");
   async function copy() {
     try {
@@ -361,7 +383,7 @@ export function Directory({
           </div>
           <button type="button" onClick={copy}>
             <Copy />
-            {copied || "Copy registration details"}
+            {copied || "Copy registration packet"}
           </button>
           {manual && (
             <textarea
