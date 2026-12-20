@@ -921,7 +921,8 @@ export default function App() {
             <span className="brandIcon" aria-hidden="true" />
             HackRadar
           </button>
-          <nav>
+          <nav className="navTabs" data-tab={tab}>
+            <span className="navGlide" aria-hidden="true" />
             {views.map((v, i) => {
               const Icon = [
                 Compass,

@@ -4138,6 +4138,9 @@ progress {
 }
 
 /* Mobile responsive polish (app + PWA standalone) */
+.navGlide {
+  display: none;
+}
 @media (max-width: 700px) {
   html,
   body {
@@ -4165,27 +4168,103 @@ progress {
     width: 34px;
     height: 34px;
   }
-  nav {
+  nav.navTabs {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    align-items: center;
+    height: 54px;
+    padding: 4px;
+    margin: 4px 0 8px;
+    gap: 2px;
+    border-radius: 14px;
+    background: #f1f2f9;
+    border: 1px solid var(--line);
+    overflow: hidden;
+    isolation: isolate;
+  }
+  [data-theme="dark"] nav.navTabs {
+    background: #171a26;
+    border-color: var(--line);
+  }
+  nav.navTabs .navGlide {
+    display: block;
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    left: 4px;
+    width: calc((100% - 8px) / 5);
+    border-radius: 10px;
+    background: #ffffff;
+    box-shadow: 0 2px 8px rgba(25, 25, 46, 0.1);
+    transform: translateX(0%);
+    pointer-events: none;
+    z-index: 0;
+  }
+  [data-theme="dark"] nav.navTabs .navGlide {
+    background: #282154;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  }
+  nav.navTabs[data-tab="1"] .navGlide {
+    transform: translateX(100%);
+  }
+  nav.navTabs[data-tab="2"] .navGlide {
+    transform: translateX(200%);
+  }
+  nav.navTabs[data-tab="3"] .navGlide {
+    transform: translateX(300%);
+  }
+  nav.navTabs[data-tab="4"] .navGlide {
+    transform: translateX(400%);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    nav.navTabs .navGlide {
+      transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+  }
+  nav.navTabs button {
+    position: relative;
+    z-index: 1;
     display: flex;
-    flex-wrap: nowrap;
-    justify-content: flex-start;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-    height: 46px;
-    gap: 4px;
-    padding: 0 2px;
-  }
-  nav::-webkit-scrollbar {
-    display: none;
-  }
-  nav button {
-    flex: 0 0 auto;
-    padding: 0 10px;
-    height: 40px;
-    font-size: 0.84rem;
-    gap: 5px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    width: 100%;
+    height: 100%;
+    padding: 4px 2px;
+    border: 0 !important;
+    border-radius: 10px;
+    background: transparent !important;
+    box-shadow: none !important;
+    font-size: 0.68rem;
+    font-weight: 560;
+    line-height: 1.1;
     white-space: nowrap;
+  }
+  nav.navTabs button.current {
+    color: var(--accent) !important;
+    font-weight: 660;
+  }
+  [data-theme="dark"] nav.navTabs button.current {
+    color: #e4ddff !important;
+  }
+  nav.navTabs button.current:after {
+    display: none !important;
+  }
+  nav.navTabs button svg {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+  }
+  nav.navTabs .navBadge {
+    position: absolute;
+    top: 2px;
+    right: 6px;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 4px;
+    font-size: 0.6rem;
   }
 
   /* Hero banner + dark mode mobile overlay fix */
@@ -4398,22 +4477,50 @@ progress {
   }
   .chatChanList {
     display: flex;
+    flex-direction: row;
     flex-wrap: nowrap;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
+    scroll-snap-type: x proximity;
     scrollbar-width: none;
     max-height: none;
-    gap: 6px;
+    gap: 8px;
+    padding: 4px 2px 6px;
   }
   .chatChanList::-webkit-scrollbar {
     display: none;
   }
-  .chatChanList .chatChan {
+  .chatChanRow {
     flex: 0 0 auto;
+    min-width: 175px;
+    max-width: 240px;
+    scroll-snap-align: start;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: #ffffff;
+    padding: 2px 4px 2px 2px;
+  }
+  [data-theme="dark"] .chatChanRow {
+    background: #151824 !important;
+    border-color: var(--line) !important;
+  }
+  [data-theme="dark"] .chatChanRow.pinned {
+    border-color: #4f46e5 !important;
+  }
+  .chatChanRow .chatChan {
+    flex: 1 1 auto;
     width: auto;
-    max-width: 210px;
-    padding: 7px 10px;
-    border-color: var(--line);
+    min-width: 0;
+    padding: 6px 8px;
+    border: 0 !important;
+    background: transparent !important;
+  }
+  .chatChanRow .chatChan.active {
+    background: #eef0ff !important;
+    border-radius: 9px;
+  }
+  [data-theme="dark"] .chatChanRow .chatChan.active {
+    background: #282154 !important;
   }
   .chatMain {
     min-height: 52dvh;
