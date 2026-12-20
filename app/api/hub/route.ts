@@ -97,6 +97,18 @@ export type ProjectLeader = {
   name: string;
 };
 
+export type NotificationItem = {
+  id: string;
+  scope: "all" | "event";
+  eventId: string;
+  eventName: string;
+  title: string;
+  body: string;
+  authorName: string;
+  readBy: string[];
+  createdAt: string;
+};
+
 export type HubState = {
   requests: ParticipationRequest[];
   ideas: IdeaItem[];
@@ -105,6 +117,7 @@ export type HubState = {
   announcements: Announcement[];
   audit: AuditEntry[];
   leaders: Record<string, ProjectLeader>;
+  notifications: NotificationItem[];
 };
 
 const emptyHub = (): HubState => ({
@@ -115,6 +128,7 @@ const emptyHub = (): HubState => ({
   announcements: [],
   audit: [],
   leaders: {},
+  notifications: [],
 });
 
 const actionSchema = z.discriminatedUnion("action", [
@@ -213,6 +227,22 @@ const actionSchema = z.discriminatedUnion("action", [
     email: z.string().trim().max(254),
     name: z.string().trim().max(140).optional().default(""),
   }),
+  z.object({
+    action: z.literal("sendNotification"),
+    scope: z.enum(["all", "event"]),
+    eventId: z.string().trim().max(140).optional().default(""),
+    eventName: z.string().trim().max(140).optional().default(""),
+    title: z.string().trim().min(2).max(140),
+    body: z.string().trim().min(2).max(2000),
+  }),
+  z.object({
+    action: z.literal("markNotificationRead"),
+    id: z.string().min(1).max(140),
+  }),
+  z.object({
+    action: z.literal("deleteNotification"),
+    id: z.string().min(1).max(140),
+  }),
 ]);
 
 async function readHub() {
@@ -238,6 +268,9 @@ async function readHub() {
           parsed.leaders && typeof parsed.leaders === "object"
             ? parsed.leaders
             : {},
+        notifications: Array.isArray(parsed.notifications)
+          ? parsed.notifications
+          : [],
       },
     };
   } catch {
@@ -305,11 +338,29 @@ function present(
     .filter(([, l]) => l.email.trim().toLowerCase() === normalized)
     .map(([eid]) => eid);
   const leadingSet = new Set(leadingEvents);
+  const approvedEvents = new Set(
+    state.requests
+      .filter((r) => r.userId === userId && r.status === "Approved")
+      .map((r) => r.eventId),
+  );
+  const visibleNotifications = admin
+    ? state.notifications
+    : state.notifications.filter(
+        (n) =>
+          n.scope === "all" ||
+          approvedEvents.has(n.eventId) ||
+          leadingSet.has(n.eventId),
+      );
+  const unreadNotifications = visibleNotifications.filter(
+    (n) => !n.readBy.includes(userId),
+  ).length;
   return {
     isAdmin: admin,
     currentUserId: userId,
     leadingEvents,
     leaders: state.leaders,
+    notifications: visibleNotifications,
+    unreadNotifications,
     requests: admin
       ? state.requests
       : state.requests.filter(
@@ -356,6 +407,7 @@ export async function POST(req: Request) {
 
   const adminOnly = new Set([
     "setProjectLeader",
+    "deleteNotification",
     "updateExpenseStatus",
     "deleteExpense",
     "addAnnouncement",
@@ -614,6 +666,55 @@ export async function POST(req: Request) {
           "Project leader updated",
           `${cmd.eventId} → ${normalized || "none"}`,
         ),
+      };
+    } else if (cmd.action === "sendNotification") {
+      if (cmd.scope === "all" && !admin) {
+        return problem(403, "Only admin can send general notifications.");
+      }
+      if (cmd.scope === "event") {
+        if (!cmd.eventId) return problem(400, "Select a hackathon event.");
+        if (!admin && !isLeaderOf(state, cmd.eventId, user.email)) {
+          return problem(
+            403,
+            "Only admin or this event's Project Leader can notify its team.",
+          );
+        }
+      }
+      const item: NotificationItem = {
+        id: crypto.randomUUID(),
+        scope: cmd.scope,
+        eventId: cmd.scope === "event" ? cmd.eventId : "",
+        eventName: cmd.scope === "event" ? cmd.eventName || cmd.eventId : "",
+        title: cmd.title,
+        body: cmd.body,
+        authorName: actor,
+        readBy: [user.id],
+        createdAt: now,
+      };
+      next = {
+        ...state,
+        notifications: [item, ...state.notifications].slice(0, 100),
+        audit: log(
+          state,
+          actor,
+          cmd.scope === "all" ? "Sent general notice" : "Sent event notice",
+          cmd.scope === "all" ? cmd.title : `${item.eventName} · ${cmd.title}`,
+        ),
+      };
+    } else if (cmd.action === "markNotificationRead") {
+      next = {
+        ...state,
+        notifications: state.notifications.map((n) =>
+          (cmd.id === "all" || n.id === cmd.id) && !n.readBy.includes(user.id)
+            ? { ...n, readBy: [...n.readBy, user.id] }
+            : n,
+        ),
+      };
+    } else if (cmd.action === "deleteNotification") {
+      next = {
+        ...state,
+        notifications: state.notifications.filter((n) => n.id !== cmd.id),
+        audit: log(state, actor, "Deleted notification", cmd.id),
       };
     }
 

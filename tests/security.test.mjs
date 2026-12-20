@@ -350,6 +350,50 @@ test("Only admin email can edit event listings, manage team directory, or review
     403,
   );
 
+  // Targeted notifications: General goes to everyone; Event notice goes ONLY to approved/leader members
+  assert.equal(
+    (
+      await request("/api/hub", first, {
+        action: "sendNotification",
+        scope: "all",
+        title: "No",
+        body: "Denied",
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await request("/api/hub", adminSession, {
+        action: "sendNotification",
+        scope: "all",
+        title: "Team Sync",
+        body: "Meeting at 8 PM IST",
+      })
+    ).status,
+    200,
+  );
+  // Alice (first) is Approved on "sprint" (from earlier reviewRequest). Send event notice on "sprint".
+  assert.equal(
+    (
+      await request("/api/hub", adminSession, {
+        action: "sendNotification",
+        scope: "event",
+        eventId: "sprint",
+        eventName: "HackSprint 3.0",
+        title: "Sprint Update",
+        body: "Submit PPT before 6 PM",
+      })
+    ).status,
+    200,
+  );
+  const outsider = await account("Outsider");
+  const aliceNotifs = await (await request("/api/hub", first)).json();
+  const outsiderNotifs = await (await request("/api/hub", outsider)).json();
+  assert.equal(aliceNotifs.notifications.length, 2);
+  assert.equal(outsiderNotifs.notifications.length, 1);
+  assert.equal(outsiderNotifs.notifications[0].scope, "all");
+
   // Change password & logout-all
   const pwUser = await account("PwdUser");
   assert.equal(

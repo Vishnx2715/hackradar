@@ -18,6 +18,7 @@ import {
   Moon,
   Sun,
   Heart,
+  Bell,
   Clock3,
   Users,
   Earth,
@@ -471,7 +472,8 @@ export default function App() {
     [isAdmin, setIsAdmin] = useState(false),
     [chatChannel, setChatChannel] = useState("team"),
     [dark, setDark] = useState(false),
-    [pendingBadge, setPendingBadge] = useState(0);
+    [pendingBadge, setPendingBadge] = useState(0),
+    [notifUnread, setNotifUnread] = useState(0);
   useEffect(() => {
     const savedTheme = localStorage.getItem("hr-theme");
     const useDark =
@@ -482,25 +484,37 @@ export default function App() {
     document.documentElement.dataset.theme = useDark ? "dark" : "light";
   }, []);
   useEffect(() => {
-    if (!ready || !isAdmin) {
+    if (!ready) {
       setPendingBadge(0);
+      setNotifUnread(0);
       return;
     }
-    const fetchCount = () => {
+    const fetchCounts = () => {
       if (document.visibilityState !== "visible") return;
       fetch("/api/hub", { cache: "no-store" })
         .then((r) => (r.ok ? r.json() : null))
-        .then((d: { requests?: { status: string }[] } | null) => {
-          if (d?.requests) {
-            setPendingBadge(
-              d.requests.filter((x) => x.status === "Pending").length,
-            );
-          }
-        })
+        .then(
+          (
+            d: {
+              requests?: { status: string }[];
+              unreadNotifications?: number;
+            } | null,
+          ) => {
+            if (!d) return;
+            if (isAdmin && d.requests) {
+              setPendingBadge(
+                d.requests.filter((x) => x.status === "Pending").length,
+              );
+            }
+            if (typeof d.unreadNotifications === "number") {
+              setNotifUnread(d.unreadNotifications);
+            }
+          },
+        )
         .catch(() => {});
     };
-    fetchCount();
-    const timer = setInterval(fetchCount, 60000);
+    fetchCounts();
+    const timer = setInterval(fetchCounts, 60000);
     return () => clearInterval(timer);
   }, [ready, isAdmin]);
   function toggleTheme() {
@@ -891,6 +905,22 @@ export default function App() {
             })}
           </nav>
           <div className="profile" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            {ready && (
+              <button
+                type="button"
+                className="themeBtn notifBtn"
+                aria-label="Notifications"
+                title="Notifications"
+                onClick={() => show("notifications", "")}
+              >
+                <Bell />
+                {notifUnread > 0 && (
+                  <span className="notifDot">
+                    {notifUnread > 99 ? "99+" : notifUnread}
+                  </span>
+                )}
+              </button>
+            )}
             <button
               type="button"
               className="themeBtn"
@@ -1561,6 +1591,7 @@ export default function App() {
             (
               {
                 discover: "Feed activity",
+                notifications: "Notifications",
                 profile: "Edit profile",
                 restore: "Restore data",
                 add: "Add event",
@@ -1577,6 +1608,13 @@ export default function App() {
           }
           close={close}
         >
+          {mode === "notifications" && (
+            <NotificationsModal
+              events={events}
+              isAdmin={isAdmin}
+              onUnreadChange={setNotifUnread}
+            />
+          )}
           {mode === "profile" && (
             <ProfileForm
               original={profile}
@@ -2892,6 +2930,248 @@ function ProjectEditor({
         </button>
       </div>
     </form>
+  );
+}
+function NotificationsModal({
+  events,
+  isAdmin,
+  onUnreadChange,
+}: {
+  events: Hack[];
+  isAdmin: boolean;
+  onUnreadChange: (count: number) => void;
+}) {
+  type Notice = {
+    id: string;
+    scope: "all" | "event";
+    eventId: string;
+    eventName: string;
+    title: string;
+    body: string;
+    authorName: string;
+    readBy: string[];
+    createdAt: string;
+  };
+  const [items, setItems] = useState<Notice[]>([]);
+  const [userId, setUserId] = useState("");
+  const [leading, setLeading] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [target, setTarget] = useState(isAdmin ? "all" : "");
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+
+  function apply(d: {
+    notifications?: Notice[];
+    unreadNotifications?: number;
+    currentUserId?: string;
+    leadingEvents?: string[];
+  }) {
+    setItems(d.notifications || []);
+    if (d.currentUserId) setUserId(d.currentUserId);
+    if (d.leadingEvents) {
+      setLeading(d.leadingEvents);
+      if (!isAdmin && !target && d.leadingEvents[0]) {
+        setTarget(d.leadingEvents[0]);
+      }
+    }
+    if (typeof d.unreadNotifications === "number") {
+      onUnreadChange(d.unreadNotifications);
+    }
+  }
+
+  async function load() {
+    setLoading(true);
+    setErr("");
+    try {
+      const res = await fetch("/api/hub", { cache: "no-store" });
+      const d = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(d.error || "Could not load notifications.");
+      apply(d as Parameters<typeof apply>[0]);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Could not load notifications.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function post(payload: Record<string, unknown>, onOk?: () => void) {
+    if (busy) return;
+    setBusy(true);
+    setErr("");
+    try {
+      const res = await fetch("/api/hub", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const d = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(d.error || "Action failed.");
+      apply(d as Parameters<typeof apply>[0]);
+      onOk?.();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Action failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const canSend = isAdmin || leading.length > 0;
+  const sendableEvents = isAdmin
+    ? events
+    : events.filter((e) => leading.includes(e.id));
+  const unreadCount = items.filter((n) => !n.readBy.includes(userId)).length;
+
+  return (
+    <div className="pad teamPanel">
+      {canSend && (
+        <form
+          className="hubForm"
+          style={{ margin: 0 }}
+          onSubmit={(ev) => {
+            ev.preventDefault();
+            const isAll = target === "all";
+            const evObj = events.find((e) => e.id === target);
+            void post(
+              {
+                action: "sendNotification",
+                scope: isAll ? "all" : "event",
+                eventId: isAll ? "" : target,
+                eventName: isAll ? "" : evObj?.name || target,
+                title,
+                body,
+              },
+              () => {
+                setTitle("");
+                setBody("");
+              },
+            );
+          }}
+        >
+          <strong>Send notification</strong>
+          <select
+            aria-label="Notification audience"
+            value={target}
+            onChange={(e) => setTarget(e.target.value)}
+          >
+            {isAdmin && <option value="all">All members (General)</option>}
+            {sendableEvents.map((e) => (
+              <option key={e.id} value={e.id}>
+                Hackathon: {e.name}
+              </option>
+            ))}
+          </select>
+          <input
+            required
+            maxLength={140}
+            placeholder="Notification title"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+          <textarea
+            required
+            rows={2}
+            maxLength={2000}
+            placeholder={
+              target === "all"
+                ? "Message everyone on the team…"
+                : "Message only this hackathon's approved team…"
+            }
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+          />
+          <button className="primary" disabled={busy || !target}>
+            <Bell />
+            {busy ? "Sending…" : "Send notification"}
+          </button>
+        </form>
+      )}
+
+      {err && <div className="authAlert">{err}</div>}
+
+      <div className="hubRowHead" style={{ justifyContent: "space-between" }}>
+        <strong>
+          Inbox {unreadCount > 0 ? `(${unreadCount} unread)` : ""}
+        </strong>
+        {unreadCount > 0 && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void post({ action: "markNotificationRead", id: "all" })
+            }
+          >
+            <Check /> Mark all read
+          </button>
+        )}
+      </div>
+
+      {loading ? (
+        <p className="teamMuted">Loading notifications…</p>
+      ) : !items.length ? (
+        <p className="teamMuted">No notifications yet.</p>
+      ) : (
+        <ul className="hubList" style={{ marginTop: 0 }}>
+          {items.map((n) => {
+            const unread = !n.readBy.includes(userId);
+            return (
+              <li
+                key={n.id}
+                className={"hubCol " + (unread ? "notifUnread" : "")}
+              >
+                <div className="hubRowHead">
+                  <strong>{n.title}</strong>
+                  <span className="tag t0">
+                    {n.scope === "all" ? "General" : n.eventName}
+                  </span>
+                  <span className="hubRight">
+                    {new Date(n.createdAt).toLocaleString("en-IN", {
+                      day: "numeric",
+                      month: "short",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      hour12: true,
+                      timeZone: "Asia/Kolkata",
+                    })}
+                  </span>
+                  {unread && (
+                    <button
+                      type="button"
+                      className="icon"
+                      title="Mark read"
+                      onClick={() =>
+                        void post({ action: "markNotificationRead", id: n.id })
+                      }
+                    >
+                      <Check />
+                    </button>
+                  )}
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      className="icon danger"
+                      title="Delete notification"
+                      onClick={() =>
+                        void post({ action: "deleteNotification", id: n.id })
+                      }
+                    >
+                      <Trash2 />
+                    </button>
+                  )}
+                </div>
+                <p style={{ margin: 0 }}>{n.body}</p>
+                <small className="teamMuted">From {n.authorName}</small>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
   );
 }
 function ProfileForm({
