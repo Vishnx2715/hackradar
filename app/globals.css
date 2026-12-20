@@ -3017,63 +3017,128 @@ progress {
   right: 18px;
   z-index: 60;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  max-width: min(360px, 92vw);
-  background: #ffffff;
-  border: 1px solid #d7d2f5;
+  align-items: flex-start;
+  gap: 12px;
+  width: min(360px, 92vw);
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid #e1def5;
+  border-left: 3px solid #6640e9;
   border-radius: 14px;
-  padding: 10px 10px 10px 12px;
-  box-shadow: 0 12px 30px rgba(25, 25, 46, 0.14);
-  animation: notifSlideIn 0.2s ease-out;
+  padding: 13px 12px 13px 14px;
+  box-shadow: 0 14px 36px rgba(25, 25, 46, 0.14);
+  animation: notifSlideIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .notifPopupBody {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  justify-content: flex-start;
+  gap: 12px;
   flex: 1;
   min-width: 0;
   text-align: left;
   background: transparent !important;
   border: 0 !important;
+  box-shadow: none !important;
   padding: 0 !important;
+  margin: 0 !important;
   color: inherit;
   cursor: pointer;
 }
-.notifPopupBody svg {
+.notifIconWrap {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: #f0ecff;
+  color: #6640e9;
+}
+.notifIconWrap svg {
   width: 18px;
   height: 18px;
-  color: #6640e9;
-  flex-shrink: 0;
-  margin-top: 2px;
 }
-.notifPopupBody span {
+.notifTextWrap {
   display: grid;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
+  flex: 1;
 }
-.notifPopupBody strong {
-  font-size: 0.88rem;
+.notifTextWrap strong {
+  font-size: 0.9rem;
+  font-weight: 650;
+  line-height: 1.25;
   color: #19192e;
-}
-.notifPopupBody small {
-  font-size: 0.8rem;
-  color: #686c80;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.notifTextWrap small {
+  font-size: 0.82rem;
+  line-height: 1.35;
+  color: #5b6076;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.notifHint {
+  font-style: normal;
+  font-size: 0.72rem;
+  font-weight: 560;
+  color: #6640e9;
+  margin-top: 2px;
+}
+.notifCloseBtn {
+  width: 28px;
+  height: 28px;
+  padding: 0 !important;
+  border-radius: 8px;
+  border: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  color: #7c8198;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.notifCloseBtn svg {
+  width: 15px;
+  height: 15px;
+}
+.notifCloseBtn:hover {
+  background: #f1f2f9 !important;
+  color: #19192e;
+}
 [data-theme="dark"] .notifPopup {
-  background: #1b1830;
-  border-color: #4a3c96;
+  background: rgba(24, 21, 42, 0.95);
+  border-color: #342f59;
+  border-left-color: #8b6cff;
   color: #f3f4fa;
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.48);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.52);
 }
-[data-theme="dark"] .notifPopupBody strong {
-  color: #f3f4fa;
+[data-theme="dark"] .notifIconWrap {
+  background: rgba(124, 92, 255, 0.2);
+  color: #c8b8ff;
 }
-[data-theme="dark"] .notifPopupBody small {
+[data-theme="dark"] .notifTextWrap strong {
+  color: #f5f3ff;
+}
+[data-theme="dark"] .notifTextWrap small {
   color: #b4bcd4;
+}
+[data-theme="dark"] .notifHint {
+  color: #b7a6ff;
+}
+[data-theme="dark"] .notifCloseBtn {
+  color: #9aa3bd;
+}
+[data-theme="dark"] .notifCloseBtn:hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #f5f3ff;
 }
 @keyframes notifSlideIn {
   from {

@@ -1981,15 +1981,18 @@ export default function App() {
               show("notifications", "");
             }}
           >
-            <Bell />
-            <span>
+            <span className="notifIconWrap" aria-hidden="true">
+              <Bell />
+            </span>
+            <span className="notifTextWrap">
               <strong>{notifPopup.title}</strong>
               <small>{notifPopup.body}</small>
+              <em className="notifHint">Tap to view inbox</em>
             </span>
           </button>
           <button
             type="button"
-            className="icon"
+            className="notifCloseBtn"
             aria-label="Dismiss notification"
             onClick={() => setNotifPopup(null)}
           >
