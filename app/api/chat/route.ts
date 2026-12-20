@@ -149,13 +149,33 @@ async function pushChatNotification(
   const db = getDb();
   const isTeam = channel === "team";
   const eventId = isTeam ? "" : channel.slice("event:".length);
-  const label = isTeam ? "Team General" : eventName || eventId;
+  let resolvedName = isTeam ? "Team General" : eventName;
+  if (!isTeam && !resolvedName) {
+    const [sharedRow] = await db
+      .select({ payload: boards.payload })
+      .from(boards)
+      .where(eq(boards.id, "shared-workspace-v1"));
+    if (sharedRow) {
+      try {
+        const s = JSON.parse(sharedRow.payload) as {
+          events?: { id: string; name: string }[];
+        };
+        resolvedName =
+          s.events?.find((e) => e.id === eventId)?.name || eventId;
+      } catch {
+        resolvedName = eventId;
+      }
+    } else {
+      resolvedName = eventId;
+    }
+  }
   const notice = {
     id: crypto.randomUUID(),
     scope: isTeam ? ("all" as const) : ("event" as const),
+    isChat: true,
     eventId,
-    eventName: isTeam ? "" : label,
-    title: `${msg.name} in ${label}`,
+    eventName: isTeam ? "" : resolvedName,
+    title: `${msg.name} in ${resolvedName}`,
     body: msg.text.slice(0, 160),
     authorName: msg.name,
     readBy: [msg.userId],

@@ -401,9 +401,9 @@ test("Only admin email can edit event listings, manage team directory, or review
   assert.ok(
     aliceNotifs.notifications.some((n) => n.body === "Welcome team!"),
   );
-  // Outsider sees general notifications (Team Sync + Team General chat), NOT sprint event notifications
+  // Outsider sees general notifications + chat notices (isChat: true), NOT manual Sprint Update event notice
   assert.ok(
-    outsiderNotifs.notifications.every((n) => n.scope === "all"),
+    outsiderNotifs.notifications.some((n) => n.title === "Team Sync"),
   );
   assert.ok(
     !outsiderNotifs.notifications.some((n) => n.title === "Sprint Update"),

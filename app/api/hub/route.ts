@@ -100,6 +100,7 @@ export type ProjectLeader = {
 export type NotificationItem = {
   id: string;
   scope: "all" | "event";
+  isChat?: boolean;
   eventId: string;
   eventName: string;
   title: string;
@@ -348,6 +349,7 @@ function present(
     : state.notifications.filter(
         (n) =>
           n.scope === "all" ||
+          n.isChat === true ||
           approvedEvents.has(n.eventId) ||
           leadingSet.has(n.eventId),
       );
