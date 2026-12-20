@@ -293,11 +293,7 @@ export function TeamChat({
             return (
               <div
                 key={e.id}
-                className={
-                  "chatChanRow " +
-                  (active ? "active " : "") +
-                  (isPinned ? "pinned" : "")
-                }
+                className={"chatChanRow" + (isPinned ? " pinned" : "")}
               >
                 <button
                   type="button"
