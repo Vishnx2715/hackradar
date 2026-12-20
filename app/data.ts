@@ -61,7 +61,23 @@ const event = z.object({
   saved: z.boolean(),
   notes: long,
 });
-const member = z.object({ id: name, name, role: s, email: s, college: s });
+export const availabilities = [
+  "Available",
+  "Busy with exams",
+  "Already participating",
+  "Available for online events only",
+  "Unavailable",
+] as const;
+const availabilitySchema = z.enum(availabilities).optional();
+const member = z.object({
+  id: name,
+  name,
+  role: s,
+  email: s,
+  college: s,
+  availability: availabilitySchema,
+  skills: s.optional(),
+});
 const task = z.object({
   id: name,
   name,
@@ -99,6 +115,7 @@ export const schema = z.object({
       linkedin: optUrl,
       portfolio: optUrl,
       resumeUrl: optUrl,
+      availability: availabilitySchema.optional(),
     })
     .prefault({}),
   muted: z.array(z.string().max(2048)).default([]),

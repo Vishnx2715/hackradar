@@ -10,9 +10,12 @@ for (const path of [
   "auth/login",
   "auth/register",
   "auth/logout",
+  "auth/logout-all",
+  "auth/password",
   "auth/me",
   "board",
   "chat",
+  "hub",
   "discover",
   "review",
 ]) {
@@ -27,7 +30,7 @@ export async function serve(req) {
   if (api) return api.fetch(req);
   const path = ["/", "/login"].includes(pathname) ? "/index.html" : pathname;
   if (
-    !/^\/(index\.html|favicon\.svg|skyline\.svg|geist\.woff2|assets\/[\w-]+\.(js|css))$/.test(
+    !/^\/(index\.html|favicon\.svg|skyline\.svg|geist\.woff2|manifest\.json|assets\/[\w-]+\.(js|css))$/.test(
       path,
     )
   )
@@ -38,6 +41,7 @@ export async function serve(req) {
     ".js": "text/javascript",
     ".svg": "image/svg+xml",
     ".woff2": "font/woff2",
+    ".json": "application/manifest+json",
   }[extname(path)];
   try {
     return new Response(await readFile("dist/client" + path), {

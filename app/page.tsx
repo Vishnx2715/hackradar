@@ -14,6 +14,10 @@ import {
   List,
   Layers,
   MessageSquare,
+  LayoutDashboard,
+  Moon,
+  Sun,
+  Heart,
   Clock3,
   Users,
   Earth,
@@ -61,6 +65,7 @@ import {
 } from "lucide-react";
 import {
   initial,
+  availabilities,
   confirmed,
   canonical,
   schema,
@@ -85,6 +90,7 @@ import { Globe } from "./globe";
 import { Directory, Switches, Discover, location, modes } from "./extras";
 import { calendarSlot, downloadIcs, googleCalendarUrl } from "./calendar";
 import { TeamChat, eventChannelId } from "./chat";
+import { HubView } from "./hub";
 const uid = () => crypto.randomUUID();
 
 const fmt = (d: string, y = true) =>
@@ -114,7 +120,7 @@ function deadline(e: Hack) {
     (e.time ? " · " + e.time + " IST" : e.deadline ? " · Time unknown" : "")
   );
 }
-const views = ["Events", "Saved", "Workspace", "Chat"];
+const views = ["Events", "Saved", "Workspace", "Chat", "Hub"];
 const stages = [
   "Planning",
   "Registered",
@@ -467,7 +473,23 @@ export default function App() {
     [syncError, setSyncError] = useState(""),
     [accountEmail, setAccountEmail] = useState(""),
     [isAdmin, setIsAdmin] = useState(false),
-    [chatChannel, setChatChannel] = useState("team");
+    [chatChannel, setChatChannel] = useState("team"),
+    [dark, setDark] = useState(false);
+  useEffect(() => {
+    const savedTheme = localStorage.getItem("hr-theme");
+    const useDark =
+      savedTheme === "dark" ||
+      (!savedTheme &&
+        window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+    setDark(useDark);
+    document.documentElement.dataset.theme = useDark ? "dark" : "light";
+  }, []);
+  function toggleTheme() {
+    const next = !dark;
+    setDark(next);
+    localStorage.setItem("hr-theme", next ? "dark" : "light");
+    document.documentElement.dataset.theme = next ? "dark" : "light";
+  }
   const lock = useRef(false),
     recent = useRef<Hack[]>([]);
   const events = records.filter(
@@ -598,6 +620,8 @@ export default function App() {
             ? !e.category
             : e.category === category)) &&
         (!size ||
+          !e.team.trim() ||
+          /no limit|any|unlimited/i.test(e.team) ||
           (!!range && Number(size) >= range[0] && Number(size) <= range[1])) &&
         (!verification ||
           !!e.personal === (verification === "Confirmed by me")) &&
@@ -820,7 +844,13 @@ export default function App() {
           </button>
           <nav>
             {views.map((v, i) => {
-              const Icon = [Compass, Bookmark, FolderKanban, MessageSquare][i];
+              const Icon = [
+                Compass,
+                Bookmark,
+                FolderKanban,
+                MessageSquare,
+                LayoutDashboard,
+              ][i];
               return (
                 <button
                   className={tab === i ? "current" : ""}
@@ -833,7 +863,16 @@ export default function App() {
               );
             })}
           </nav>
-          <div className="profile">
+          <div className="profile" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <button
+              type="button"
+              className="themeBtn"
+              aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
+              title={dark ? "Light mode" : "Dark mode"}
+              onClick={toggleTheme}
+            >
+              {dark ? <Sun /> : <Moon />}
+            </button>
             <button
               className="team"
               onClick={() => setMenu(!menu)}
@@ -906,6 +945,24 @@ export default function App() {
                     onClick={async () => {
                       setMenu(false);
                       try {
+                        const result = await fetch("/api/auth/logout-all", {
+                          method: "POST",
+                        });
+                        if (!result.ok) throw Error();
+                        window.location.replace("/login");
+                      } catch {
+                        setError("Could not revoke all sessions. Retry.");
+                      }
+                    }}
+                  >
+                    <LogOut />
+                    Sign out all devices
+                  </button>
+                  <button
+                    className="signOutBtn"
+                    onClick={async () => {
+                      setMenu(false);
+                      try {
                         const result = await fetch("/api/auth/logout", {
                           method: "POST",
                         });
@@ -938,6 +995,15 @@ export default function App() {
         {!mode && !editing && alert}
         {!ready ? (
           !error && <p className="loading">Loading events…</p>
+        ) : tab === 4 ? (
+          <HubView
+            events={events}
+            members={members}
+            projects={projects}
+            now={now}
+            report={report}
+            isAdmin={isAdmin}
+          />
         ) : tab === 3 ? (
           <TeamChat
             events={events}
@@ -1643,6 +1709,29 @@ export default function App() {
                     </button>
                   </>
                 )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!current) return;
+                    const res = await fetch("/api/hub", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        action: "interest",
+                        eventId: current.id,
+                        eventName: current.name,
+                      }),
+                    });
+                    if (res.ok) {
+                      setToast("Interest sent to Team Lead");
+                    } else {
+                      setError("Could not send participation request.");
+                    }
+                  }}
+                >
+                  <Heart />
+                  Interested
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -2510,6 +2599,43 @@ function ProjectEditor({
           </a>
         )}
       </div>
+      <div className="readinessBox">
+        <div className="readinessHead">
+          <strong>Submission readiness</strong>
+          <span>
+            {Math.round(
+              (([
+                p.title.trim(),
+                p.idea.trim(),
+                p.members.length > 0 ? "1" : "",
+                p.due,
+                p.tasks.some((t) => t.done) ? "1" : "",
+                ["Ready to submit", "Submitted", "Shortlisted", "Completed"].includes(p.status)
+                  ? "1"
+                  : "",
+              ].filter(Boolean).length /
+                6) *
+                100),
+            )}
+            % complete
+          </span>
+        </div>
+        <progress
+          max={6}
+          value={
+            [
+              p.title.trim(),
+              p.idea.trim(),
+              p.members.length > 0 ? "1" : "",
+              p.due,
+              p.tasks.some((t) => t.done) ? "1" : "",
+              ["Ready to submit", "Submitted", "Shortlisted", "Completed"].includes(p.status)
+                ? "1"
+                : "",
+            ].filter(Boolean).length
+          }
+        />
+      </div>
       <div className="split">
         <div>
           <section className="panel">
@@ -2829,6 +2955,24 @@ function ProfileForm({
             />
           </label>
         ))}
+        <label className="full">
+          Availability status
+          <select
+            value={profile.availability || "Available"}
+            onChange={(ev) =>
+              set({
+                ...profile,
+                availability: ev.target.value as Board["profile"]["availability"],
+              })
+            }
+          >
+            {availabilities.map((a) => (
+              <option key={a} value={a}>
+                {a}
+              </option>
+            ))}
+          </select>
+        </label>
         <small className="full">
           Add your name to include yourself in the participant picker. Each
           project keeps its own roster.
@@ -2872,11 +3016,11 @@ function Restore({
             const file = ev.target.files?.[0];
             if (!file) return;
             try {
-              if (file.size > 2000000) throw Error();
+              if (file.size > 1400000) throw Error();
               const next = upgrade(schema.parse(JSON.parse(await file.text())));
               set(next);
             } catch {
-              error("Choose a valid HackRadar JSON export under 2 MB.");
+              error("Choose a valid HackRadar JSON export under 1.4 MB.");
             }
           }}
         />

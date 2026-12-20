@@ -1,0 +1,16 @@
+{
+  "name": "HackRadar",
+  "short_name": "HackRadar",
+  "description": "Hackathon discovery, team coordination, and submission workspace.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#4f46e5",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

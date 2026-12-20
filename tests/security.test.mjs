@@ -223,6 +223,89 @@ test("Only admin email can edit event listings, manage team directory, or review
     ).status,
     200,
   );
+
+  // Team Hub API: requests, voting, announcements, vault, expenses, audit log
+  assert.equal((await request("/api/hub")).status, 401);
+  assert.equal(
+    (
+      await request("/api/hub", first, {
+        action: "interest",
+        eventId: "sprint",
+        eventName: "HackSprint 3.0",
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await request("/api/hub", first, {
+        action: "addAnnouncement",
+        title: "No",
+        body: "Denied",
+      })
+    ).status,
+    403,
+  );
+  const ideaRes = await (
+    await request("/api/hub", first, {
+      action: "addIdea",
+      eventId: "sprint",
+      eventName: "HackSprint 3.0",
+      title: "AI Radar",
+    })
+  ).json();
+  assert.equal(ideaRes.ideas.length, 1);
+  assert.equal(ideaRes.audit.length, 0); // Audit log hidden from non-admin
+  const adminHub = await (await request("/api/hub", adminSession)).json();
+  assert.ok(adminHub.audit.length > 0);
+  assert.equal(adminHub.requests.length, 1);
+  assert.equal(
+    (
+      await request("/api/hub", adminSession, {
+        action: "reviewRequest",
+        id: adminHub.requests[0].id,
+        status: "Approved",
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await request("/api/hub", adminSession, {
+        action: "addExpense",
+        eventName: "HackSprint 3.0",
+        category: "Registration fee",
+        amount: 500,
+        paidBy: "Vishnu",
+      })
+    ).status,
+    200,
+  );
+
+  // Change password & logout-all
+  const pwUser = await account("PwdUser");
+  assert.equal(
+    (
+      await request("/api/auth/password", pwUser, {
+        currentPassword: "wrong",
+        newPassword: "NewStrongPassword1",
+      })
+    ).status,
+    401,
+  );
+  const pwOk = await request("/api/auth/password", pwUser, {
+    currentPassword: password,
+    newPassword: "NewStrongPassword1",
+  });
+  assert.equal(pwOk.status, 200);
+  assert.equal((await request("/api/auth/me", pwUser)).status, 401);
+  const freshCookie = pwOk.headers.get("set-cookie").split(";")[0];
+  assert.equal((await request("/api/auth/me", freshCookie)).status, 200);
+  assert.equal(
+    (await request("/api/auth/logout-all", freshCookie, {})).status,
+    200,
+  );
+  assert.equal((await request("/api/auth/me", freshCookie)).status, 401);
 });
 test("Review permission depends on server assignment only", async () => {
   assert.equal((await request("/api/review", first)).status, 403);
