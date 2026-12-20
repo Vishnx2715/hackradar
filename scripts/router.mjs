@@ -30,7 +30,7 @@ export async function serve(req) {
   if (api) return api.fetch(req);
   const path = ["/", "/login"].includes(pathname) ? "/index.html" : pathname;
   if (
-    !/^\/(index\.html|favicon\.svg|skyline\.svg|geist\.woff2|manifest\.json|assets\/[\w-]+\.(js|css))$/.test(
+    !/^\/(index\.html|favicon\.svg|skyline\.svg|geist\.woff2|manifest\.json|sw\.js|assets\/[\w-]+\.(js|css))$/.test(
       path,
     )
   )
