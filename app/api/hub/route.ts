@@ -119,6 +119,7 @@ export type HubState = {
   audit: AuditEntry[];
   leaders: Record<string, ProjectLeader>;
   notifications: NotificationItem[];
+  pinnedChats: string[];
 };
 
 const emptyHub = (): HubState => ({
@@ -130,6 +131,7 @@ const emptyHub = (): HubState => ({
   audit: [],
   leaders: {},
   notifications: [],
+  pinnedChats: [],
 });
 
 const actionSchema = z.discriminatedUnion("action", [
@@ -244,6 +246,10 @@ const actionSchema = z.discriminatedUnion("action", [
     action: z.literal("deleteNotification"),
     id: z.string().min(1).max(140),
   }),
+  z.object({
+    action: z.literal("togglePinnedChat"),
+    eventId: z.string().trim().min(1).max(140),
+  }),
 ]);
 
 async function readHub() {
@@ -271,6 +277,9 @@ async function readHub() {
             : {},
         notifications: Array.isArray(parsed.notifications)
           ? parsed.notifications
+          : [],
+        pinnedChats: Array.isArray(parsed.pinnedChats)
+          ? parsed.pinnedChats
           : [],
       },
     };
@@ -361,6 +370,7 @@ function present(
     currentUserId: userId,
     leadingEvents,
     leaders: state.leaders,
+    pinnedChats: state.pinnedChats,
     notifications: visibleNotifications,
     unreadNotifications,
     requests: admin
@@ -409,6 +419,7 @@ export async function POST(req: Request) {
 
   const adminOnly = new Set([
     "setProjectLeader",
+    "togglePinnedChat",
     "deleteNotification",
     "updateExpenseStatus",
     "deleteExpense",
@@ -717,6 +728,21 @@ export async function POST(req: Request) {
         ...state,
         notifications: state.notifications.filter((n) => n.id !== cmd.id),
         audit: log(state, actor, "Deleted notification", cmd.id),
+      };
+    } else if (cmd.action === "togglePinnedChat") {
+      const exists = state.pinnedChats.includes(cmd.eventId);
+      const pinnedChats = exists
+        ? state.pinnedChats.filter((id) => id !== cmd.eventId)
+        : [cmd.eventId, ...state.pinnedChats];
+      next = {
+        ...state,
+        pinnedChats,
+        audit: log(
+          state,
+          actor,
+          exists ? "Unpinned chat" : "Pinned chat",
+          cmd.eventId,
+        ),
       };
     }
 

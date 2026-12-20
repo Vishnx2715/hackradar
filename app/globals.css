@@ -3000,10 +3000,17 @@ progress {
   background: #eef0ff;
   color: #4f46e5;
 }
+.chatChanRow.active,
+[data-theme="dark"] .chatChanRow.active,
+[data-theme="dark"] .chatChanRow.pinned {
+  background: transparent !important;
+  border-color: transparent !important;
+}
 [data-theme="dark"] button.chatPinBtn,
 [data-theme="dark"] .chatPinBtn {
   background: transparent !important;
   border-color: transparent !important;
+  box-shadow: none !important;
   color: #aeb6cf;
 }
 [data-theme="dark"] button.chatPinBtn:hover,

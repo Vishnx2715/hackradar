@@ -70,29 +70,38 @@ export function TeamChat({
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState("");
-  const [pinned, setPinned] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem("hr-pinned-chats");
-      return saved ? (JSON.parse(saved) as string[]) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [pinned, setPinned] = useState<string[]>([]);
   const endRef = useRef<HTMLDivElement>(null);
   const inFlight = useRef(false);
 
-  function togglePin(eventId: string) {
-    setPinned((prev) => {
-      const next = prev.includes(eventId)
-        ? prev.filter((id) => id !== eventId)
-        : [eventId, ...prev];
-      try {
-        localStorage.setItem("hr-pinned-chats", JSON.stringify(next));
-      } catch {
-        // Ignore storage quota errors.
+  async function loadPins() {
+    try {
+      const res = await fetch("/api/hub", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as { pinnedChats?: string[] };
+      if (Array.isArray(data.pinnedChats)) {
+        setPinned(data.pinnedChats);
       }
-      return next;
-    });
+    } catch {
+      // Best-effort sync.
+    }
+  }
+
+  async function togglePin(eventId: string) {
+    try {
+      const res = await fetch("/api/hub", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "togglePinnedChat", eventId }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { pinnedChats?: string[] };
+      if (Array.isArray(data.pinnedChats)) {
+        setPinned(data.pinnedChats);
+      }
+    } catch {
+      setErr("Could not update pinned chat.");
+    }
   }
 
   useEffect(() => {
@@ -167,15 +176,23 @@ export function TeamChat({
 
   useEffect(() => {
     void load(false);
+    void loadPins();
     const tick = () => {
       if (document.visibilityState === "visible") void load(true);
     };
+    const pinTick = () => {
+      if (document.visibilityState === "visible") void loadPins();
+    };
     const id = setInterval(tick, 1500);
+    const pinId = setInterval(pinTick, 10000);
     window.addEventListener("focus", tick);
+    window.addEventListener("focus", pinTick);
     document.addEventListener("visibilitychange", tick);
     return () => {
       clearInterval(id);
+      clearInterval(pinId);
       window.removeEventListener("focus", tick);
+      window.removeEventListener("focus", pinTick);
       document.removeEventListener("visibilitychange", tick);
     };
   }, [channel]);
@@ -299,18 +316,20 @@ export function TeamChat({
                     </small>
                   </span>
                 </button>
-                <button
-                  type="button"
-                  className="chatPinBtn"
-                  title={isPinned ? "Unpin chat" : "Pin chat"}
-                  aria-label={isPinned ? `Unpin ${e.name}` : `Pin ${e.name}`}
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    togglePin(e.id);
-                  }}
-                >
-                  {isPinned ? <PinOff /> : <Pin />}
-                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    className="chatPinBtn"
+                    title={isPinned ? "Unpin chat for everyone" : "Pin chat for everyone"}
+                    aria-label={isPinned ? `Unpin ${e.name}` : `Pin ${e.name}`}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      void togglePin(e.id);
+                    }}
+                  >
+                    {isPinned ? <PinOff /> : <Pin />}
+                  </button>
+                )}
               </div>
             );
           })}
