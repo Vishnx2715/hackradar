@@ -92,6 +92,8 @@ const project = z.object({
   status: name,
   due: date,
   notes: long,
+  leaderId: s.optional(),
+  leaderName: s.optional(),
   members: z.array(member),
   tasks: z.array(task),
 });

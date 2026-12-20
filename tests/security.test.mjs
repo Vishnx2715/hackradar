@@ -287,6 +287,69 @@ test("Only admin email can edit event listings, manage team directory, or review
     200,
   );
 
+  // Scoped optional Project Leader permissions:
+  // Admin assigns Bobby as leader for "sprint" only.
+  assert.equal(
+    (
+      await request("/api/hub", first, {
+        action: "setProjectLeader",
+        eventId: "sprint",
+        email: "Alice@example.org",
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await request("/api/hub", adminSession, {
+        action: "setProjectLeader",
+        eventId: "sprint",
+        email: "Bobby@example.org",
+        name: "Bobby",
+      })
+    ).status,
+    200,
+  );
+  // Bobby can finalize idea on "sprint", and review requests on "sprint"
+  assert.equal(
+    (
+      await request("/api/hub", second, {
+        action: "finalizeIdea",
+        id: ideaRes.ideas[0].id,
+      })
+    ).status,
+    200,
+  );
+  // Bobby still CANNOT post announcements or access audit log or review unrelated events
+  assert.equal(
+    (
+      await request("/api/hub", second, {
+        action: "addAnnouncement",
+        title: "Nope",
+        body: "Still not admin",
+      })
+    ).status,
+    403,
+  );
+  const bobOtherReq = await (
+    await request("/api/hub", first, {
+      action: "interest",
+      eventId: "defy",
+      eventName: "DeFy",
+    })
+  ).json();
+  const aliceDefyReq = bobOtherReq.requests.find((r) => r.eventId === "defy");
+  assert.equal(
+    (
+      await request("/api/hub", second, {
+        action: "reviewRequest",
+        id: aliceDefyReq.id,
+        status: "Approved",
+      })
+    ).status,
+    403,
+  );
+
   // Change password & logout-all
   const pwUser = await account("PwdUser");
   assert.equal(

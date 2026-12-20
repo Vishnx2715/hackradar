@@ -92,6 +92,11 @@ export type AuditEntry = {
   at: string;
 };
 
+export type ProjectLeader = {
+  email: string;
+  name: string;
+};
+
 export type HubState = {
   requests: ParticipationRequest[];
   ideas: IdeaItem[];
@@ -99,6 +104,7 @@ export type HubState = {
   expenses: ExpenseItem[];
   announcements: Announcement[];
   audit: AuditEntry[];
+  leaders: Record<string, ProjectLeader>;
 };
 
 const emptyHub = (): HubState => ({
@@ -108,6 +114,7 @@ const emptyHub = (): HubState => ({
   expenses: [],
   announcements: [],
   audit: [],
+  leaders: {},
 });
 
 const actionSchema = z.discriminatedUnion("action", [
@@ -200,6 +207,12 @@ const actionSchema = z.discriminatedUnion("action", [
     action: z.literal("deleteAnnouncement"),
     id: z.string().min(1).max(140),
   }),
+  z.object({
+    action: z.literal("setProjectLeader"),
+    eventId: z.string().trim().min(1).max(140),
+    email: z.string().trim().max(254),
+    name: z.string().trim().max(140).optional().default(""),
+  }),
 ]);
 
 async function readHub() {
@@ -221,6 +234,10 @@ async function readHub() {
           ? parsed.announcements
           : [],
         audit: Array.isArray(parsed.audit) ? parsed.audit : [],
+        leaders:
+          parsed.leaders && typeof parsed.leaders === "object"
+            ? parsed.leaders
+            : {},
       },
     };
   } catch {
@@ -269,13 +286,35 @@ const log = (
 const reply = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
-function present(state: HubState, userId: string, admin: boolean) {
+function isLeaderOf(state: HubState, eventId: string, userEmail: string) {
+  const leader = state.leaders[eventId];
+  return (
+    !!leader?.email &&
+    leader.email.trim().toLowerCase() === userEmail.trim().toLowerCase()
+  );
+}
+
+function present(
+  state: HubState,
+  userId: string,
+  userEmail: string,
+  admin: boolean,
+) {
+  const normalized = userEmail.trim().toLowerCase();
+  const leadingEvents = Object.entries(state.leaders)
+    .filter(([, l]) => l.email.trim().toLowerCase() === normalized)
+    .map(([eid]) => eid);
+  const leadingSet = new Set(leadingEvents);
   return {
     isAdmin: admin,
     currentUserId: userId,
+    leadingEvents,
+    leaders: state.leaders,
     requests: admin
       ? state.requests
-      : state.requests.filter((r) => r.userId === userId),
+      : state.requests.filter(
+          (r) => r.userId === userId || leadingSet.has(r.eventId),
+        ),
     requestCounts: state.requests.reduce<Record<string, number>>((acc, r) => {
       acc[r.eventId] = (acc[r.eventId] || 0) + 1;
       return acc;
@@ -292,7 +331,7 @@ export async function GET(req: Request) {
   const user = await getSessionUser(req);
   if (!user) return unauthorizedResponse();
   const { state } = await readHub();
-  return reply(present(state, user.id, isAdminEmail(user.email)));
+  return reply(present(state, user.id, user.email, isAdminEmail(user.email)));
 }
 
 export async function POST(req: Request) {
@@ -316,8 +355,7 @@ export async function POST(req: Request) {
   const cmd = parsed.data;
 
   const adminOnly = new Set([
-    "reviewRequest",
-    "finalizeIdea",
+    "setProjectLeader",
     "updateExpenseStatus",
     "deleteExpense",
     "addAnnouncement",
@@ -336,7 +374,7 @@ export async function POST(req: Request) {
         (r) => r.eventId === cmd.eventId && r.userId === user.id,
       );
       if (exists) {
-        return reply(present(state, user.id, admin));
+        return reply(present(state, user.id, user.email, admin));
       }
       next = {
         ...state,
@@ -367,6 +405,12 @@ export async function POST(req: Request) {
     } else if (cmd.action === "reviewRequest") {
       const target = state.requests.find((r) => r.id === cmd.id);
       if (!target) return problem(404, "Request not found.");
+      if (!admin && !isLeaderOf(state, target.eventId, user.email)) {
+        return problem(
+          403,
+          "Only the admin or this event's Project Leader can review requests.",
+        );
+      }
       next = {
         ...state,
         requests: state.requests.map((r) =>
@@ -421,6 +465,12 @@ export async function POST(req: Request) {
     } else if (cmd.action === "finalizeIdea") {
       const target = state.ideas.find((i) => i.id === cmd.id);
       if (!target) return problem(404, "Idea not found.");
+      if (!admin && !isLeaderOf(state, target.eventId, user.email)) {
+        return problem(
+          403,
+          "Only the admin or this event's Project Leader can finalize ideas.",
+        );
+      }
       next = {
         ...state,
         ideas: state.ideas.map((i) =>
@@ -433,8 +483,15 @@ export async function POST(req: Request) {
     } else if (cmd.action === "deleteIdea") {
       const target = state.ideas.find((i) => i.id === cmd.id);
       if (!target) return problem(404, "Idea not found.");
-      if (!admin && target.authorId !== user.id) {
-        return problem(403, "Only the author or admin can delete this idea.");
+      if (
+        !admin &&
+        target.authorId !== user.id &&
+        !isLeaderOf(state, target.eventId, user.email)
+      ) {
+        return problem(
+          403,
+          "Only the author, Project Leader, or admin can delete this idea.",
+        );
       }
       next = {
         ...state,
@@ -537,10 +594,31 @@ export async function POST(req: Request) {
         announcements: state.announcements.filter((a) => a.id !== cmd.id),
         audit: log(state, actor, "Deleted announcement", cmd.id),
       };
+    } else if (cmd.action === "setProjectLeader") {
+      const leaders = { ...state.leaders };
+      const normalized = cmd.email.trim().toLowerCase();
+      if (!normalized) {
+        delete leaders[cmd.eventId];
+      } else {
+        leaders[cmd.eventId] = {
+          email: normalized,
+          name: cmd.name.trim() || normalized,
+        };
+      }
+      next = {
+        ...state,
+        leaders,
+        audit: log(
+          state,
+          actor,
+          "Project leader updated",
+          `${cmd.eventId} → ${normalized || "none"}`,
+        ),
+      };
     }
 
     if (await writeHub(revision, next)) {
-      return reply(present(next, user.id, admin));
+      return reply(present(next, user.id, user.email, admin));
     }
   }
   return problem(409, "Hub busy. Please retry.");

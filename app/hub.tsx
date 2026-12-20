@@ -32,6 +32,7 @@ import type {
 type HubPayload = HubState & {
   isAdmin: boolean;
   currentUserId: string;
+  leadingEvents: string[];
   requestCounts: Record<string, number>;
 };
 
@@ -458,12 +459,86 @@ export function HubView({
       ) : sub === "requests" ? (
         <div className="panel">
           <h2>
-            <Users /> Participation Requests
+            <Users /> Participation Requests &amp; Project Leaders
           </h2>
           <p className="teamMuted">
             Members click <strong>Interested</strong> inside any event's Details
-            modal. {isAdmin ? "Review and approve final participants below." : "Track your request statuses below."}
+            modal.{" "}
+            {isAdmin
+              ? "Assign optional Project Leaders per hackathon to delegate approvals while keeping overall control."
+              : (hub?.leadingEvents || []).length > 0
+                ? "You are a Project Leader for assigned events below and can review requests for them."
+                : "Track your request statuses below."}
           </p>
+          {isAdmin && events.length > 0 && (
+            <div className="hubForm">
+              <strong>Assign Project Leaders (optional)</strong>
+              <div className="teamTableWrap">
+                <table className="teamTable">
+                  <thead>
+                    <tr>
+                      <th>Hackathon</th>
+                      <th>Current Leader</th>
+                      <th>Change Leader</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {events.map((ev) => {
+                      const currentLeader = hub?.leaders?.[ev.id];
+                      return (
+                        <tr key={ev.id}>
+                          <td>
+                            <strong>{ev.name}</strong>
+                          </td>
+                          <td>
+                            {currentLeader ? (
+                              <span className="chatBadge">
+                                {currentLeader.name}
+                              </span>
+                            ) : (
+                              <span className="teamMuted">Admin only</span>
+                            )}
+                          </td>
+                          <td>
+                            <select
+                              aria-label={`Project leader for ${ev.name}`}
+                              value={currentLeader?.email || ""}
+                              onChange={(e) => {
+                                const email = e.target.value;
+                                const match = members.find(
+                                  (m) =>
+                                    m.email.trim().toLowerCase() ===
+                                    email.trim().toLowerCase(),
+                                );
+                                void act({
+                                  action: "setProjectLeader",
+                                  eventId: ev.id,
+                                  email,
+                                  name: match?.name || email,
+                                });
+                              }}
+                            >
+                              <option value="">None (Admin only)</option>
+                              {members
+                                .filter((m) => m.email.trim())
+                                .map((m) => (
+                                  <option
+                                    key={m.id}
+                                    value={m.email.trim().toLowerCase()}
+                                  >
+                                    {m.name} ({m.email})
+                                  </option>
+                                ))}
+                            </select>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
           <div className="teamTableWrap">
             <table className="teamTable">
               <thead>
@@ -473,60 +548,74 @@ export function HubView({
                   <th>Email</th>
                   <th>Status</th>
                   <th>Requested</th>
-                  {isAdmin && <th className="teamActCol">Actions</th>}
+                  {(isAdmin || (hub?.leadingEvents || []).length > 0) && (
+                    <th className="teamActCol">Actions</th>
+                  )}
                 </tr>
               </thead>
               <tbody>
-                {(hub?.requests || []).map((r: ParticipationRequest) => (
-                  <tr key={r.id}>
-                    <td>
-                      <strong>{r.eventName}</strong>
-                    </td>
-                    <td>{r.userName}</td>
-                    <td className="teamMuted">{r.userEmail}</td>
-                    <td>
-                      <span className="tag t0">{r.status}</span>
-                    </td>
-                    <td className="teamMuted">{fmtWhen(r.createdAt)}</td>
-                    {isAdmin && (
-                      <td className="teamActCol">
-                        <div className="teamRowBtns">
-                          <button
-                            type="button"
-                            className="icon"
-                            title="Approve"
-                            onClick={() =>
-                              void act({
-                                action: "reviewRequest",
-                                id: r.id,
-                                status: "Approved",
-                              })
-                            }
-                          >
-                            <Check />
-                          </button>
-                          <button
-                            type="button"
-                            className="icon danger"
-                            title="Decline"
-                            onClick={() =>
-                              void act({
-                                action: "reviewRequest",
-                                id: r.id,
-                                status: "Declined",
-                              })
-                            }
-                          >
-                            <Trash2 />
-                          </button>
-                        </div>
+                {(hub?.requests || []).map((r: ParticipationRequest) => {
+                  const canReview =
+                    isAdmin ||
+                    (hub?.leadingEvents || []).includes(r.eventId);
+                  return (
+                    <tr key={r.id}>
+                      <td>
+                        <strong>{r.eventName}</strong>
                       </td>
-                    )}
-                  </tr>
-                ))}
+                      <td>{r.userName}</td>
+                      <td className="teamMuted">{r.userEmail}</td>
+                      <td>
+                        <span className="tag t0">{r.status}</span>
+                      </td>
+                      <td className="teamMuted">{fmtWhen(r.createdAt)}</td>
+                      {(isAdmin || (hub?.leadingEvents || []).length > 0) && (
+                        <td className="teamActCol">
+                          {canReview && (
+                            <div className="teamRowBtns">
+                              <button
+                                type="button"
+                                className="icon"
+                                title="Approve"
+                                onClick={() =>
+                                  void act({
+                                    action: "reviewRequest",
+                                    id: r.id,
+                                    status: "Approved",
+                                  })
+                                }
+                              >
+                                <Check />
+                              </button>
+                              <button
+                                type="button"
+                                className="icon danger"
+                                title="Decline"
+                                onClick={() =>
+                                  void act({
+                                    action: "reviewRequest",
+                                    id: r.id,
+                                    status: "Declined",
+                                  })
+                                }
+                              >
+                                <Trash2 />
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
                 {!(hub?.requests || []).length && (
                   <tr>
-                    <td colSpan={isAdmin ? 6 : 5} className="teamEmpty">
+                    <td
+                      colSpan={
+                        isAdmin || (hub?.leadingEvents || []).length > 0 ? 6 : 5
+                      }
+                      className="teamEmpty"
+                    >
                       No participation requests yet.
                     </td>
                   </tr>
@@ -606,8 +695,11 @@ export function HubView({
           <ul className="hubList">
             {(hub?.ideas || []).map((idea: IdeaItem) => {
               const voted = idea.votes.includes(hub?.currentUserId || "");
+              const isEventLeader = (hub?.leadingEvents || []).includes(
+                idea.eventId,
+              );
               const canDel =
-                isAdmin || idea.authorId === hub?.currentUserId;
+                isAdmin || isEventLeader || idea.authorId === hub?.currentUserId;
               return (
                 <li key={idea.id} className="hubCol">
                   <div className="hubRowHead">
@@ -627,7 +719,7 @@ export function HubView({
                     >
                       <ThumbsUp /> {idea.votes.length}
                     </button>
-                    {isAdmin && (
+                    {(isAdmin || isEventLeader) && (
                       <button
                         type="button"
                         onClick={() =>
