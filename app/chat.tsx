@@ -3,6 +3,8 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   Hash,
   MessageSquare,
+  Pin,
+  PinOff,
   RefreshCw,
   Search,
   Send,
@@ -68,15 +70,41 @@ export function TeamChat({
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState("");
+  const [pinned, setPinned] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem("hr-pinned-chats");
+      return saved ? (JSON.parse(saved) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const endRef = useRef<HTMLDivElement>(null);
   const inFlight = useRef(false);
+
+  function togglePin(eventId: string) {
+    setPinned((prev) => {
+      const next = prev.includes(eventId)
+        ? prev.filter((id) => id !== eventId)
+        : [eventId, ...prev];
+      try {
+        localStorage.setItem("hr-pinned-chats", JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors.
+      }
+      return next;
+    });
+  }
 
   useEffect(() => {
     setChannel(initialChannel);
   }, [initialChannel]);
 
+  const pinnedSet = new Set(pinned);
   const projectIds = new Set(projects.map((p) => p.eventId));
   const sortedEvents = [...events].sort((a, b) => {
+    const api = pinnedSet.has(a.id) ? 0 : 1;
+    const bpi = pinnedSet.has(b.id) ? 0 : 1;
+    if (api !== bpi) return api - bpi;
     const ap = projectIds.has(a.id) ? 0 : 1;
     const bp = projectIds.has(b.id) ? 0 : 1;
     if (ap !== bp) return ap - bp;
@@ -240,21 +268,46 @@ export function TeamChat({
             const cid = eventChannelId(e.id);
             const active = channel === cid;
             const hasProject = projectIds.has(e.id);
+            const isPinned = pinnedSet.has(e.id);
             return (
-              <button
+              <div
                 key={e.id}
-                type="button"
-                className={"chatChan " + (active ? "active" : "")}
-                onClick={() => setChannel(cid)}
+                className={
+                  "chatChanRow " +
+                  (active ? "active " : "") +
+                  (isPinned ? "pinned" : "")
+                }
               >
-                <Hash />
-                <span>
-                  <b>{e.name}</b>
-                  <small>
-                    {hasProject ? "Registered / project" : e.mode}
-                  </small>
-                </span>
-              </button>
+                <button
+                  type="button"
+                  className={"chatChan " + (active ? "active" : "")}
+                  onClick={() => setChannel(cid)}
+                >
+                  {isPinned ? <Pin className="chatPinMark" /> : <Hash />}
+                  <span>
+                    <b>{e.name}</b>
+                    <small>
+                      {isPinned
+                        ? "Pinned"
+                        : hasProject
+                          ? "Registered / project"
+                          : e.mode}
+                    </small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="chatPinBtn"
+                  title={isPinned ? "Unpin chat" : "Pin chat"}
+                  aria-label={isPinned ? `Unpin ${e.name}` : `Pin ${e.name}`}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    togglePin(e.id);
+                  }}
+                >
+                  {isPinned ? <PinOff /> : <Pin />}
+                </button>
+              </div>
             );
           })}
           {!visibleEvents.length && (

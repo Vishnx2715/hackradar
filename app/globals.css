@@ -2960,6 +2960,55 @@ progress {
 .chatChan.active svg {
   color: #4f46e5;
 }
+.chatChanRow {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.chatChanRow .chatChan {
+  flex: 1;
+  min-width: 0;
+}
+.chatPinBtn {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: 0.65;
+}
+.chatPinBtn svg,
+.chatPinMark {
+  width: 14px;
+  height: 14px;
+}
+.chatPinMark {
+  color: #7c5cff !important;
+}
+.chatChanRow:hover .chatPinBtn,
+.chatChanRow.pinned .chatPinBtn {
+  opacity: 1;
+}
+.chatPinBtn:hover {
+  background: #eef0ff;
+  color: #4f46e5;
+}
+[data-theme="dark"] .chatPinBtn {
+  background: transparent;
+  border-color: transparent;
+  color: #9aa3bd;
+}
+[data-theme="dark"] .chatPinBtn:hover {
+  background: #282154;
+  color: #d9d0ff;
+}
 .chatMain {
   display: flex;
   flex-direction: column;
