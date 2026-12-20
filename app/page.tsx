@@ -88,7 +88,7 @@ import type { SyncResult } from "./timing";
 import type { Report } from "./feed";
 import { Globe } from "./globe";
 import { Directory, Switches, Discover, location, modes } from "./extras";
-import { calendarSlot, downloadIcs, googleCalendarUrl } from "./calendar";
+import { calendarSlot, googleCalendarUrl } from "./calendar";
 import { TeamChat, eventChannelId } from "./chat";
 import { HubView } from "./hub";
 const uid = () => crypto.randomUUID();
@@ -387,12 +387,8 @@ function Details({ e, now }: { e: Hack; now: string }) {
         <div className="row" style={{ marginBottom: 14 }}>
           <a href={gcal} target="_blank" rel="noreferrer" className="btn">
             <CalendarPlus />
-            Google Calendar
+            Add to Google Calendar
           </a>
-          <button type="button" onClick={() => downloadIcs(e)}>
-            <Download />
-            Download .ics
-          </button>
         </div>
       )}
       <dl>
