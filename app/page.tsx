@@ -473,7 +473,13 @@ export default function App() {
     [chatChannel, setChatChannel] = useState("team"),
     [dark, setDark] = useState(false),
     [pendingBadge, setPendingBadge] = useState(0),
-    [notifUnread, setNotifUnread] = useState(0);
+    [notifUnread, setNotifUnread] = useState(0),
+    [notifPopup, setNotifPopup] = useState<{
+      title: string;
+      body: string;
+      count: number;
+    } | null>(null);
+  const shownNotifs = useRef<Set<string>>(new Set());
   useEffect(() => {
     const savedTheme = localStorage.getItem("hr-theme");
     const useDark =
@@ -487,6 +493,8 @@ export default function App() {
     if (!ready) {
       setPendingBadge(0);
       setNotifUnread(0);
+      setNotifPopup(null);
+      shownNotifs.current.clear();
       return;
     }
     const fetchCounts = () => {
@@ -496,8 +504,15 @@ export default function App() {
         .then(
           (
             d: {
+              currentUserId?: string;
               requests?: { status: string }[];
               unreadNotifications?: number;
+              notifications?: {
+                id: string;
+                title: string;
+                body: string;
+                readBy: string[];
+              }[];
             } | null,
           ) => {
             if (!d) return;
@@ -509,13 +524,36 @@ export default function App() {
             if (typeof d.unreadNotifications === "number") {
               setNotifUnread(d.unreadNotifications);
             }
+            if (d.notifications && d.currentUserId) {
+              const unread = d.notifications.filter(
+                (n) => !n.readBy.includes(d.currentUserId!),
+              );
+              const fresh = unread.filter(
+                (n) => !shownNotifs.current.has(n.id),
+              );
+              if (fresh.length > 0) {
+                for (const n of fresh) shownNotifs.current.add(n.id);
+                setNotifPopup({
+                  title:
+                    fresh.length === 1
+                      ? fresh[0].title
+                      : `${unread.length} unread notifications`,
+                  body: fresh[0].body,
+                  count: unread.length,
+                });
+              }
+            }
           },
         )
         .catch(() => {});
     };
     fetchCounts();
-    const timer = setInterval(fetchCounts, 60000);
-    return () => clearInterval(timer);
+    const timer = setInterval(fetchCounts, 10000);
+    window.addEventListener("focus", fetchCounts);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", fetchCounts);
+    };
   }, [ready, isAdmin]);
   function toggleTheme() {
     const next = !dark;
@@ -1921,6 +1959,32 @@ export default function App() {
             </>
           )}
         </Modal>
+      )}
+      {notifPopup && mode !== "notifications" && (
+        <div className="notifPopup" role="status" aria-live="polite">
+          <button
+            type="button"
+            className="notifPopupBody"
+            onClick={() => {
+              setNotifPopup(null);
+              show("notifications", "");
+            }}
+          >
+            <Bell />
+            <span>
+              <strong>{notifPopup.title}</strong>
+              <small>{notifPopup.body}</small>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="icon"
+            aria-label="Dismiss notification"
+            onClick={() => setNotifPopup(null)}
+          >
+            <X />
+          </button>
+        </div>
       )}
       {toast && (
         <div className="toast" role="status">

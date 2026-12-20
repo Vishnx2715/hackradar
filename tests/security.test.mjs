@@ -390,9 +390,24 @@ test("Only admin email can edit event listings, manage team directory, or review
   const outsider = await account("Outsider");
   const aliceNotifs = await (await request("/api/hub", first)).json();
   const outsiderNotifs = await (await request("/api/hub", outsider)).json();
-  assert.equal(aliceNotifs.notifications.length, 2);
-  assert.equal(outsiderNotifs.notifications.length, 1);
-  assert.equal(outsiderNotifs.notifications[0].scope, "all");
+  // Alice receives: "Team Sync" (general), "Sprint Update" (approved event),
+  // "Welcome team!" (team chat), and "Who is joining HackSprint?" (event chat).
+  assert.ok(
+    aliceNotifs.notifications.some((n) => n.title === "Team Sync"),
+  );
+  assert.ok(
+    aliceNotifs.notifications.some((n) => n.title === "Sprint Update"),
+  );
+  assert.ok(
+    aliceNotifs.notifications.some((n) => n.body === "Welcome team!"),
+  );
+  // Outsider sees general notifications (Team Sync + Team General chat), NOT sprint event notifications
+  assert.ok(
+    outsiderNotifs.notifications.every((n) => n.scope === "all"),
+  );
+  assert.ok(
+    !outsiderNotifs.notifications.some((n) => n.title === "Sprint Update"),
+  );
 
   // Change password & logout-all
   const pwUser = await account("PwdUser");

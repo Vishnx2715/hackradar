@@ -21,6 +21,7 @@ const CHANNEL_RE = /^(?:team|event:[A-Za-z0-9_-]{1,140})$/;
 const postSchema = z
   .object({
     channel: z.string().regex(CHANNEL_RE, "Invalid chat channel."),
+    eventName: z.string().trim().max(140).optional().default(""),
     text: z
       .string()
       .trim()
@@ -120,6 +121,12 @@ export async function POST(req: Request) {
     const cur = await readChannel(parsed.data.channel);
     const next = [...cur.messages, msg].slice(-MAX_MESSAGES);
     if (await saveChannel(cur.key, cur.revision, next)) {
+      // Push a matching notification into hub-v1 (best-effort; never blocks chat).
+      await pushChatNotification(
+        parsed.data.channel,
+        parsed.data.eventName,
+        msg,
+      ).catch(() => {});
       return reply(
         {
           channel: parsed.data.channel,
@@ -131,6 +138,66 @@ export async function POST(req: Request) {
     }
   }
   return problem(409, "Chat busy. Please retry sending.");
+}
+
+async function pushChatNotification(
+  channel: string,
+  eventName: string,
+  msg: ChatMessage,
+) {
+  const HUB_KEY = "hub-v1";
+  const db = getDb();
+  const isTeam = channel === "team";
+  const eventId = isTeam ? "" : channel.slice("event:".length);
+  const label = isTeam ? "Team General" : eventName || eventId;
+  const notice = {
+    id: crypto.randomUUID(),
+    scope: isTeam ? ("all" as const) : ("event" as const),
+    eventId,
+    eventName: isTeam ? "" : label,
+    title: `${msg.name} in ${label}`,
+    body: msg.text.slice(0, 160),
+    authorName: msg.name,
+    readBy: [msg.userId],
+    createdAt: msg.createdAt,
+  };
+  for (let i = 0; i < 3; i++) {
+    const [row] = await db
+      .select()
+      .from(boards)
+      .where(eq(boards.id, HUB_KEY));
+    if (!row) {
+      const payload = JSON.stringify({
+        requests: [],
+        ideas: [],
+        vault: [],
+        expenses: [],
+        announcements: [],
+        audit: [],
+        leaders: {},
+        notifications: [notice],
+      });
+      const ins = await db
+        .insert(boards)
+        .values({ id: HUB_KEY, revision: 1, payload })
+        .onConflictDoNothing()
+        .returning({ r: boards.revision });
+      if (ins.length > 0) return;
+      continue;
+    }
+    const cur = JSON.parse(row.payload) as Record<string, unknown>;
+    const list = Array.isArray(cur.notifications) ? cur.notifications : [];
+    const payload = JSON.stringify({
+      ...cur,
+      notifications: [notice, ...list].slice(0, 100),
+    });
+    const upd = await db
+      .update(boards)
+      .set({ revision: row.revision + 1, payload })
+      .where(and(eq(boards.id, HUB_KEY), eq(boards.revision, row.revision)))
+      .returning({ r: boards.revision });
+    if (upd.length > 0) return;
+  }
 }
 
 export async function DELETE(req: Request) {

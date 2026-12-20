@@ -3000,14 +3000,90 @@ progress {
   background: #eef0ff;
   color: #4f46e5;
 }
+[data-theme="dark"] button.chatPinBtn,
 [data-theme="dark"] .chatPinBtn {
-  background: transparent;
-  border-color: transparent;
-  color: #9aa3bd;
+  background: transparent !important;
+  border-color: transparent !important;
+  color: #aeb6cf;
 }
+[data-theme="dark"] button.chatPinBtn:hover,
 [data-theme="dark"] .chatPinBtn:hover {
-  background: #282154;
-  color: #d9d0ff;
+  background: rgba(124, 92, 255, 0.22) !important;
+  color: #ece8ff;
+}
+.notifPopup {
+  position: fixed;
+  top: 76px;
+  right: 18px;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(360px, 92vw);
+  background: #ffffff;
+  border: 1px solid #d7d2f5;
+  border-radius: 14px;
+  padding: 10px 10px 10px 12px;
+  box-shadow: 0 12px 30px rgba(25, 25, 46, 0.14);
+  animation: notifSlideIn 0.2s ease-out;
+}
+.notifPopupBody {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  background: transparent !important;
+  border: 0 !important;
+  padding: 0 !important;
+  color: inherit;
+  cursor: pointer;
+}
+.notifPopupBody svg {
+  width: 18px;
+  height: 18px;
+  color: #6640e9;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.notifPopupBody span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.notifPopupBody strong {
+  font-size: 0.88rem;
+  color: #19192e;
+}
+.notifPopupBody small {
+  font-size: 0.8rem;
+  color: #686c80;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-theme="dark"] .notifPopup {
+  background: #1b1830;
+  border-color: #4a3c96;
+  color: #f3f4fa;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.48);
+}
+[data-theme="dark"] .notifPopupBody strong {
+  color: #f3f4fa;
+}
+[data-theme="dark"] .notifPopupBody small {
+  color: #b4bcd4;
+}
+@keyframes notifSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 .chatMain {
   display: flex;

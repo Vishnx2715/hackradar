@@ -194,7 +194,11 @@ export function TeamChat({
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ channel, text }),
+        body: JSON.stringify({
+          channel,
+          eventName: activeEvent?.name || "",
+          text,
+        }),
       });
       if (res.status === 401) {
         window.location.replace("/login");
