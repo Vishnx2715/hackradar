@@ -3603,12 +3603,29 @@ progress {
   border-color: var(--line);
   color: #eef0f8;
 }
+[data-theme="dark"] .modalHead,
+[data-theme="dark"] .actions,
+[data-theme="dark"] .editor .actions {
+  background: #151824;
+  border-color: var(--line);
+  color: #eef0f8;
+}
+[data-theme="dark"] .chips button.on,
+[data-theme="dark"] button.on,
+[data-theme="dark"] button.active {
+  background: #282154;
+  border-color: #6c5ce7;
+  color: #f0ecff;
+}
+[data-theme="dark"] .extraFields,
+[data-theme="dark"] .extraFields summary {
+  color: #c4b5fd;
+  border-color: var(--line);
+}
 [data-theme="dark"] .teamTable td,
 [data-theme="dark"] .teamTable th,
 [data-theme="dark"] .compareScroll td,
 [data-theme="dark"] .compareScroll th,
-[data-theme="dark"] .modalHead,
-[data-theme="dark"] .actions,
 [data-theme="dark"] .chatSide,
 [data-theme="dark"] .chatHead,
 [data-theme="dark"] .chatComposer {
