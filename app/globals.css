@@ -2898,7 +2898,17 @@ progress {
   padding: 10px 4px 2px;
 }
 .chatSearch {
+  flex: 0 0 auto !important;
+  height: 40px !important;
+  min-height: 40px;
+  max-height: 40px;
+  width: 100%;
+  min-width: 0;
   margin-bottom: 2px;
+}
+.chatSearch input {
+  width: 100%;
+  height: 100%;
 }
 .chatChanList {
   display: grid;
@@ -4221,5 +4231,48 @@ progress {
   }
   .team {
     padding: 3px 6px;
+  }
+}
+
+/* Tactile button & toggle animations */
+@media (prefers-reduced-motion: no-preference) {
+  button,
+  .btn,
+  .themeBtn,
+  .chatChan,
+  .hubTabs button,
+  .regions button,
+  .modes button,
+  .toggle button,
+  .chip,
+  .chips button {
+    transition:
+      transform 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 0.18s ease,
+      border-color 0.18s ease,
+      color 0.18s ease,
+      box-shadow 0.18s ease;
+  }
+  button:not(:disabled):active,
+  .btn:active,
+  .themeBtn:active,
+  .chatChan:active,
+  .hubTabs button:active,
+  .regions button:active,
+  .modes button:active,
+  .toggle button:active,
+  .chips button:active {
+    transform: scale(0.96);
+  }
+  .themeBtn:active svg,
+  .toggle button:active svg {
+    transform: scale(0.88) rotate(-12deg);
+  }
+  .themeBtn svg,
+  .toggle button svg {
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  button.primary:not(:disabled):hover {
+    box-shadow: 0 4px 14px rgba(102, 64, 233, 0.28);
   }
 }
