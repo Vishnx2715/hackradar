@@ -475,6 +475,7 @@ export default function App() {
     [pendingBadge, setPendingBadge] = useState(0),
     [notifUnread, setNotifUnread] = useState(0),
     [notifPopup, setNotifPopup] = useState<{
+      id: string;
       title: string;
       body: string;
       count: number;
@@ -534,6 +535,7 @@ export default function App() {
               if (fresh.length > 0) {
                 for (const n of fresh) shownNotifs.current.add(n.id);
                 setNotifPopup({
+                  id: fresh[0].id,
                   title:
                     fresh.length === 1
                       ? fresh[0].title
@@ -541,6 +543,12 @@ export default function App() {
                   body: fresh[0].body,
                   count: unread.length,
                 });
+              } else if (unread.length === 0) {
+                setNotifPopup(null);
+              } else {
+                setNotifPopup((prev) =>
+                  prev && unread.some((n) => n.id === prev.id) ? prev : null,
+                );
               }
             }
           },
@@ -1650,7 +1658,10 @@ export default function App() {
             <NotificationsModal
               events={events}
               isAdmin={isAdmin}
-              onUnreadChange={setNotifUnread}
+              onUnreadChange={(count) => {
+                setNotifUnread(count);
+                if (count === 0) setNotifPopup(null);
+              }}
             />
           )}
           {mode === "profile" && (
