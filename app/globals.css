@@ -396,19 +396,24 @@ i {
   gap: 9px;
 }
 .select {
-  padding: 0 15px;
+  padding: 0 14px;
   color: #303246;
+  justify-content: space-between;
+  white-space: nowrap;
 }
 .select span {
-  max-width: 125px;
+  max-width: 140px;
   text-overflow: ellipsis;
   overflow: hidden;
+  text-align: left;
 }
 .select svg:first-of-type {
   color: #707487;
+  flex-shrink: 0;
 }
 .select svg:last-of-type {
-  margin-left: 5px;
+  margin-left: auto;
+  flex-shrink: 0;
 }
 .select select,
 .sort select {
@@ -417,7 +422,19 @@ i {
   opacity: 0;
   width: 100%;
   height: 100%;
-  padding: 0;
+  padding: 0 12px;
+  text-align: left;
+  cursor: pointer;
+}
+select {
+  padding: 8px 12px;
+  line-height: 1.4;
+  text-align: left;
+}
+select option {
+  padding: 8px 14px;
+  line-height: 1.5;
+  text-align: left;
 }
 .active {
   color: var(--accent);

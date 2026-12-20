@@ -43,8 +43,8 @@ export function Switches({
   return (
     <div className="discoverTabs">
       <div className="regions" role="group" aria-label="Region">
-        {["", "India", "International"].map((s, i) => {
-          const Icon = [Globe2, MapPin, Earth][i];
+        {["", "Tamil Nadu", "India", "International"].map((s, i) => {
+          const Icon = [Globe2, MapPin, MapPin, Earth][i];
           return (
             <button
               key={s}

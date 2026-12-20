@@ -391,9 +391,48 @@ export function hostCountries(e: Hack) {
     ),
   ];
 }
+const tnPlaces = [
+  "tamil nadu",
+  "tamilnadu",
+  "coimbatore",
+  "chennai",
+  "vellore",
+  "erode",
+  "salem",
+  "tiruppur",
+  "trichy",
+  "tiruchirappalli",
+  "madurai",
+  "thanjavur",
+  "hosur",
+  "kanchipuram",
+  "kancheepuram",
+  "tirunelveli",
+  "thoothukudi",
+  "tuticorin",
+  "nagercoil",
+  "karur",
+  "namakkal",
+  "dindigul",
+  "pudukkottai",
+  "sivakasi",
+  "kumbakonam",
+  "pollachi",
+  "cuddalore",
+  "villupuram",
+  "ambattur",
+  "avadi",
+  "kattankulathur",
+  "srivilliputhur",
+  "perundurai",
+];
 export function region(e: Hack, where: string) {
   if (!where) return true;
   const countries = hostCountries(e).map(normalize);
+  if (where === "Tamil Nadu") {
+    const place = [e.city, e.venue, e.country].join(" ").toLowerCase();
+    return tnPlaces.some((p) => place.includes(p));
+  }
   if (where === "India") return countries.includes("india");
   return where === "International"
     ? countries.some((c) => c !== "india")
