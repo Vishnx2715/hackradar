@@ -69,6 +69,7 @@ export function TeamChat({
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
+  const inFlight = useRef(false);
 
   useEffect(() => {
     setChannel(initialChannel);
@@ -92,6 +93,8 @@ export function TeamChat({
       : events.find((e) => eventChannelId(e.id) === channel);
 
   async function load(silent = false) {
+    if (silent && inFlight.current) return;
+    inFlight.current = true;
     if (!silent) {
       setLoading(true);
       setErr("");
@@ -112,7 +115,16 @@ export function TeamChat({
         error?: string;
       };
       if (!res.ok) throw new Error(data.error || "Could not load chat.");
-      setMessages(data.messages || []);
+      const next = data.messages || [];
+      setMessages((prev) => {
+        if (
+          prev.length === next.length &&
+          prev[prev.length - 1]?.id === next[next.length - 1]?.id
+        ) {
+          return prev;
+        }
+        return next;
+      });
       if (data.currentUserId) setCurrentUserId(data.currentUserId);
       setIsAdmin(Boolean(data.isAdmin));
     } catch (e) {
@@ -120,16 +132,24 @@ export function TeamChat({
         setErr(e instanceof Error ? e.message : "Could not load chat.");
       }
     } finally {
+      inFlight.current = false;
       if (!silent) setLoading(false);
     }
   }
 
   useEffect(() => {
     void load(false);
-    const id = setInterval(() => {
+    const tick = () => {
       if (document.visibilityState === "visible") void load(true);
-    }, 8000);
-    return () => clearInterval(id);
+    };
+    const id = setInterval(tick, 1500);
+    window.addEventListener("focus", tick);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener("focus", tick);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, [channel]);
 
   useEffect(() => {
