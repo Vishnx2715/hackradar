@@ -173,6 +173,7 @@ async function pushChatNotification(
     id: crypto.randomUUID(),
     scope: isTeam ? ("all" as const) : ("event" as const),
     isChat: true,
+    chatMessageId: msg.id,
     eventId,
     eventName: isTeam ? "" : resolvedName,
     title: `${msg.name} in ${resolvedName}`,
@@ -220,6 +221,48 @@ async function pushChatNotification(
   }
 }
 
+async function removeChatNotification(msg: ChatMessage) {
+  const HUB_KEY = "hub-v1";
+  const db = getDb();
+  for (let i = 0; i < 3; i++) {
+    const [row] = await db
+      .select()
+      .from(boards)
+      .where(eq(boards.id, HUB_KEY));
+    if (!row) return;
+    const cur = JSON.parse(row.payload) as Record<string, unknown>;
+    const list = Array.isArray(cur.notifications)
+      ? (cur.notifications as {
+          chatMessageId?: string;
+          isChat?: boolean;
+          createdAt?: string;
+          authorName?: string;
+          body?: string;
+        }[])
+      : [];
+    const filtered = list.filter(
+      (n) =>
+        !(
+          n.chatMessageId === msg.id ||
+          (n.isChat &&
+            n.createdAt === msg.createdAt &&
+            n.authorName === msg.name) ||
+          (n.body === msg.text.slice(0, 160) &&
+            n.createdAt === msg.createdAt &&
+            n.authorName === msg.name)
+        ),
+    );
+    if (filtered.length === list.length) return;
+    const payload = JSON.stringify({ ...cur, notifications: filtered });
+    const upd = await db
+      .update(boards)
+      .set({ revision: row.revision + 1, payload })
+      .where(and(eq(boards.id, HUB_KEY), eq(boards.revision, row.revision)))
+      .returning({ r: boards.revision });
+    if (upd.length > 0) return;
+  }
+}
+
 export async function DELETE(req: Request) {
   const user = await getSessionUser(req);
   if (!user) return unauthorizedResponse();
@@ -237,6 +280,7 @@ export async function DELETE(req: Request) {
     }
     const next = cur.messages.filter((m) => m.id !== parsed.data.id);
     if (await saveChannel(cur.key, cur.revision, next)) {
+      await removeChatNotification(target).catch(() => {});
       return reply({ channel: parsed.data.channel, messages: next });
     }
   }

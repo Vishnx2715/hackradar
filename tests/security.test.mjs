@@ -228,6 +228,13 @@ test("Only admin email can edit event listings, manage team directory, or review
     ).status,
     200,
   );
+  // Deleting a chat message also removes its matching notification for everyone
+  const afterDelNotifs = await (await request("/api/hub", first)).json();
+  assert.ok(
+    !afterDelNotifs.notifications.some(
+      (n) => n.body === "Who is joining HackSprint?",
+    ),
+  );
 
   // Team Hub API: requests, voting, announcements, vault, expenses, audit log
   assert.equal((await request("/api/hub")).status, 401);
