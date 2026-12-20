@@ -97,6 +97,7 @@ export function HubView({
   now,
   report,
   isAdmin,
+  onPendingChange,
 }: {
   events: Hack[];
   members: Member[];
@@ -104,6 +105,7 @@ export function HubView({
   now: string;
   report?: Report;
   isAdmin: boolean;
+  onPendingChange?: (count: number) => void;
 }) {
   const [sub, setSub] = useState<SubTab>("overview");
   const [hub, setHub] = useState<HubPayload | null>(null);
@@ -145,6 +147,9 @@ export function HubView({
       };
       if (!res.ok) throw new Error(data.error || "Could not load Hub.");
       setHub(data);
+      onPendingChange?.(
+        (data.requests || []).filter((r) => r.status === "Pending").length,
+      );
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Could not load Hub.");
     } finally {
@@ -171,6 +176,9 @@ export function HubView({
       };
       if (!res.ok) throw new Error(data.error || "Action failed.");
       setHub(data);
+      onPendingChange?.(
+        (data.requests || []).filter((r) => r.status === "Pending").length,
+      );
       onOk?.();
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Action failed.");

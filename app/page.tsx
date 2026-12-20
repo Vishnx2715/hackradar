@@ -474,7 +474,8 @@ export default function App() {
     [accountEmail, setAccountEmail] = useState(""),
     [isAdmin, setIsAdmin] = useState(false),
     [chatChannel, setChatChannel] = useState("team"),
-    [dark, setDark] = useState(false);
+    [dark, setDark] = useState(false),
+    [pendingBadge, setPendingBadge] = useState(0);
   useEffect(() => {
     const savedTheme = localStorage.getItem("hr-theme");
     const useDark =
@@ -484,6 +485,28 @@ export default function App() {
     setDark(useDark);
     document.documentElement.dataset.theme = useDark ? "dark" : "light";
   }, []);
+  useEffect(() => {
+    if (!ready || !isAdmin) {
+      setPendingBadge(0);
+      return;
+    }
+    const fetchCount = () => {
+      if (document.visibilityState !== "visible") return;
+      fetch("/api/hub", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { requests?: { status: string }[] } | null) => {
+          if (d?.requests) {
+            setPendingBadge(
+              d.requests.filter((x) => x.status === "Pending").length,
+            );
+          }
+        })
+        .catch(() => {});
+    };
+    fetchCount();
+    const timer = setInterval(fetchCount, 60000);
+    return () => clearInterval(timer);
+  }, [ready, isAdmin]);
   function toggleTheme() {
     const next = !dark;
     setDark(next);
@@ -859,6 +882,14 @@ export default function App() {
                 >
                   <Icon />
                   {v}
+                  {i === 4 && isAdmin && pendingBadge > 0 && (
+                    <span
+                      className="navBadge"
+                      aria-label={`${pendingBadge} pending requests`}
+                    >
+                      {pendingBadge > 99 ? "99+" : pendingBadge}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -1003,6 +1034,7 @@ export default function App() {
             now={now}
             report={report}
             isAdmin={isAdmin}
+            onPendingChange={setPendingBadge}
           />
         ) : tab === 3 ? (
           <TeamChat
