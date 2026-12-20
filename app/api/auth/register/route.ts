@@ -1,6 +1,9 @@
 import { jsonInput, authBudget, throttle } from "../../../security.js";
 import { getDb } from "../../../../db/index.js";
-import { users } from "../../../../db/schema.js";
+import { boards, users } from "../../../../db/schema.js";
+import { and, eq } from "drizzle-orm";
+import { initial } from "../../../data.js";
+import type { Board } from "../../../data.js";
 
 import { z } from "zod";
 import { createSession, hashPassword, normalizeEmail } from "../../../auth.js";
@@ -87,6 +90,58 @@ export async function POST(req: Request) {
     .returning({ id: users.id });
   if (!created)
     return reply({ error: "Unable to register. Try signing in." }, 409);
+
+  // Automatically add newly registered user to the shared Manage team directory
+  // (deduplicated by email, preserving existing events/muted/members).
+  const SHARED_KEY = "shared-workspace-v1";
+  const newMember = {
+    id,
+    name,
+    role: role || "Member",
+    email,
+    college,
+    availability: "Available" as const,
+  };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const [row] = await db
+      .select()
+      .from(boards)
+      .where(eq(boards.id, SHARED_KEY));
+    if (!row) {
+      const payload = JSON.stringify({
+        events: initial.events.map((e) => ({ ...e, saved: false, notes: "" })),
+        members: [newMember],
+        muted: [],
+      });
+      const inserted = await db
+        .insert(boards)
+        .values({ id: SHARED_KEY, revision: 1, payload })
+        .onConflictDoNothing()
+        .returning({ r: boards.revision });
+      if (inserted.length > 0) break;
+      continue;
+    }
+    const cur = JSON.parse(row.payload) as {
+      events: Board["events"];
+      members: Board["members"];
+      muted: Board["muted"];
+    };
+    const exists = cur.members.some(
+      (m) => m.email.trim().toLowerCase() === email,
+    );
+    if (exists) break;
+    const payload = JSON.stringify({
+      events: cur.events,
+      members: [...cur.members, newMember],
+      muted: cur.muted,
+    });
+    const updated = await db
+      .update(boards)
+      .set({ revision: row.revision + 1, payload })
+      .where(and(eq(boards.id, SHARED_KEY), eq(boards.revision, row.revision)))
+      .returning({ r: boards.revision });
+    if (updated.length > 0) break;
+  }
 
   const cookie = await createSession(id, req);
   return reply({ user: { id, email, name, role, college, team } }, 201, cookie);

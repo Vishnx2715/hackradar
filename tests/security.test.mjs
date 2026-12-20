@@ -158,6 +158,11 @@ test("Only admin email can edit event listings, manage team directory, or review
 
   const adminBoard = await (await request("/api/board", adminSession)).json();
   assert.equal(adminBoard.isAdmin, true);
+  assert.ok(
+    adminBoard.board.members.some(
+      (m) => m.email === "vishnuvardhanvn27@gmail.com",
+    ),
+  );
   adminBoard.board.members = [
     { id: "m1", name: "Teammate One", role: "Dev", email: "", college: "" },
   ];
