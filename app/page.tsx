@@ -969,12 +969,15 @@ export default function App() {
             )}
             <button
               type="button"
-              className="themeBtn"
+              className="themeBtn themeToggle"
               aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
+              aria-pressed={dark}
               title={dark ? "Light mode" : "Dark mode"}
               onClick={toggleTheme}
             >
-              {dark ? <Sun /> : <Moon />}
+              <span key={dark ? "sun" : "moon"} className="toggleIcon">
+                {dark ? <Sun /> : <Moon />}
+              </span>
             </button>
             <button
               className="team"
@@ -1251,11 +1254,12 @@ export default function App() {
                 <SlidersHorizontal />
                 {extras > 0 && <b>{extras}</b>}
               </button>
-              <div className="toggle">
+              <div className="toggle" data-state={list ? "list" : "grid"}>
                 {[LayoutGrid, List].map((Icon, i) => (
                   <button
                     className={list === Boolean(i) ? "on" : ""}
                     aria-label={i ? "List view" : "Grid view"}
+                    aria-pressed={list === Boolean(i)}
                     key={i}
                     onClick={() => {
                       setList(Boolean(i));

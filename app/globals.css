@@ -4501,3 +4501,119 @@ progress {
     box-shadow: 0 4px 14px rgba(102, 64, 233, 0.28);
   }
 }
+
+/* Centralized toggle-state animations (shared by .toggle and .themeToggle) */
+.toggle {
+  position: relative;
+  isolation: isolate;
+}
+.toggle::before {
+  /* Sliding thumb/knob that glides smoothly between Grid (0) and List (1). */
+  content: "";
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc(50% - 4px);
+  border-radius: 7px;
+  background: var(--soft);
+  box-shadow: 0 1px 2px rgba(25, 25, 46, 0.08);
+  transform: translateX(0);
+  opacity: 1;
+  pointer-events: none;
+  z-index: 0;
+}
+.toggle[data-state="list"]::before {
+  transform: translateX(100%);
+}
+.toggle button {
+  position: relative;
+  z-index: 1;
+  background: transparent !important;
+}
+.toggle button.on {
+  background: transparent !important;
+}
+.toggle button svg {
+  opacity: 0.72;
+  transform: scale(0.94);
+}
+.toggle button.on svg {
+  opacity: 1;
+  transform: scale(1.05);
+}
+.toggle button:disabled,
+.themeToggle:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.toggle button:focus-visible,
+.themeToggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.themeToggle .toggleIcon {
+  display: inline-grid;
+  place-items: center;
+}
+[data-theme="dark"] .toggle::before {
+  background: #282154;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+@media (max-width: 700px) {
+  .toggle::before {
+    top: 2px;
+    bottom: 2px;
+    left: 2px;
+    width: calc(50% - 2px);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .toggle {
+    transition:
+      background-color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .toggle::before {
+    transition:
+      transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 0.18s ease,
+      background-color 0.2s ease;
+  }
+  .toggle button svg {
+    transition:
+      transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 0.18s ease,
+      color 0.18s ease;
+  }
+  .themeToggle {
+    transition:
+      background-color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+      color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+      transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .themeToggle .toggleIcon {
+    animation: toggleIconMorph 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  @keyframes toggleIconMorph {
+    from {
+      opacity: 0;
+      transform: scale(0.76) rotate(-18deg);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1) rotate(0deg);
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .toggle,
+  .toggle::before,
+  .toggle button svg,
+  .themeToggle,
+  .themeToggle .toggleIcon {
+    transition: none !important;
+    animation: none !important;
+  }
+}
