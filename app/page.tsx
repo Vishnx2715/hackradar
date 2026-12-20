@@ -2399,6 +2399,7 @@ function TeamForm({
               <tr>
                 <th>Name</th>
                 <th>Role</th>
+                <th>Availability</th>
                 <th>Email</th>
                 <th>College</th>
                 <th className="teamActCol">Actions</th>
@@ -2444,6 +2445,27 @@ function TeamForm({
                         />
                       ) : (
                         <span className="tag t0">{x.role || "Member"}</span>
+                      )}
+                    </td>
+                    <td>
+                      {isEditing ? (
+                        <select
+                          aria-label="Member availability"
+                          value={x.availability || "Available"}
+                          onChange={(ev) =>
+                            patch("availability", ev.target.value)
+                          }
+                        >
+                          {availabilities.map((a) => (
+                            <option key={a} value={a}>
+                              {a}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="teamMuted">
+                          {x.availability || "Available"}
+                        </span>
                       )}
                     </td>
                     <td>
@@ -2513,7 +2535,7 @@ function TeamForm({
               })}
               {!visible.length && (
                 <tr>
-                  <td colSpan={5} className="teamEmpty">
+                  <td colSpan={6} className="teamEmpty">
                     {m.length
                       ? "No team members match your search."
                       : "No team members yet. Click “Add member” to get started."}
@@ -2854,6 +2876,37 @@ function ProfileForm({
   save: (p: Board["profile"]) => void;
 }) {
   const [profile, set] = useState(original);
+  const [curPw, setCurPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+  const [pwMsg, setPwMsg] = useState("");
+  const [pwErr, setPwErr] = useState("");
+  const [pwBusy, setPwBusy] = useState(false);
+
+  async function updatePassword() {
+    setPwMsg("");
+    setPwErr("");
+    if (!curPw || !newPw) {
+      setPwErr("Enter both current and new passwords.");
+      return;
+    }
+    setPwBusy(true);
+    try {
+      const res = await fetch("/api/auth/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ currentPassword: curPw, newPassword: newPw }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(data.error || "Could not update password.");
+      setCurPw("");
+      setNewPw("");
+      setPwMsg("Password updated. Other devices were signed out.");
+    } catch (e) {
+      setPwErr(e instanceof Error ? e.message : "Could not update password.");
+    } finally {
+      setPwBusy(false);
+    }
+  }
   return (
     <form
       onSubmit={(e) => {
@@ -2973,6 +3026,43 @@ function ProfileForm({
             ))}
           </select>
         </label>
+        <details className="full extraFields">
+          <summary>Change account password</summary>
+          <div className="formGrid" style={{ marginTop: 10 }}>
+            <label>
+              Current password
+              <input
+                type="password"
+                autoComplete="current-password"
+                value={curPw}
+                onChange={(ev) => setCurPw(ev.target.value)}
+                disabled={pwBusy}
+              />
+            </label>
+            <label>
+              New password
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder="Create a strong password"
+                value={newPw}
+                onChange={(ev) => setNewPw(ev.target.value)}
+                disabled={pwBusy}
+              />
+            </label>
+          </div>
+          {pwErr && <small className="warning">{pwErr}</small>}
+          {pwMsg && <small className="ok">{pwMsg}</small>}
+          <div className="row" style={{ marginTop: 8 }}>
+            <button
+              type="button"
+              disabled={pwBusy}
+              onClick={() => void updatePassword()}
+            >
+              {pwBusy ? "Updating…" : "Update password"}
+            </button>
+          </div>
+        </details>
         <small className="full">
           Add your name to include yourself in the participant picker. Each
           project keeps its own roster.
