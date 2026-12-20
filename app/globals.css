@@ -3248,6 +3248,46 @@ progress {
   width: 16px;
   height: 16px;
 }
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 16px;
+  border: 1px solid #d5d0f2;
+  border-radius: 10px;
+  background: #f5f3ff;
+  color: #4f35c8;
+  font-size: 0.9rem;
+  font-weight: 580;
+  text-decoration: none;
+  line-height: 1;
+  transition:
+    background 0.16s ease,
+    border-color 0.16s ease,
+    transform 0.16s ease;
+}
+.btn svg {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+}
+.btn:hover {
+  background: #ebe6ff;
+  border-color: #b7aaf0;
+  text-decoration: none;
+  transform: translateY(-1px);
+}
+[data-theme="dark"] .btn {
+  background: #241e4a;
+  border-color: #4a3c96;
+  color: #e4ddff;
+}
+[data-theme="dark"] .btn:hover {
+  background: #2f2761;
+  border-color: #6b58d1;
+}
 .navBadge {
   display: inline-grid;
   place-items: center;
@@ -3362,7 +3402,6 @@ progress {
 
 /* Generic buttons, controls, scope & mode switchers */
 [data-theme="dark"] button,
-[data-theme="dark"] .btn,
 [data-theme="dark"] .select,
 [data-theme="dark"] .toggle,
 [data-theme="dark"] .sort {
@@ -3370,8 +3409,7 @@ progress {
   border-color: var(--line);
   color: #e4e7f4;
 }
-[data-theme="dark"] button:hover,
-[data-theme="dark"] .btn:hover {
+[data-theme="dark"] button:hover {
   background: #202436;
 }
 [data-theme="dark"] button.primary {
