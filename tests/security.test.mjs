@@ -165,6 +165,64 @@ test("Only admin email can edit event listings, manage team directory, or review
     (await request("/api/board", adminSession, adminBoard, {}, "PUT")).status,
     200,
   );
+
+  // Other registered users immediately see admin's updated team directory and events
+  const memberView = await (await request("/api/board", first)).json();
+  assert.equal(memberView.board.members.length, 1);
+  assert.equal(memberView.board.members[0].name, "Teammate One");
+  assert.equal(memberView.board.profile.skills, "React, TypeScript, Node");
+
+  // Team & per-event chat: auth, validation, posting, and delete permissions
+  assert.equal((await request("/api/chat?channel=team")).status, 401);
+  assert.equal((await request("/api/chat?channel=bad!chan", first)).status, 400);
+  const posted = await request("/api/chat", adminSession, {
+    channel: "team",
+    text: "Welcome team!",
+  });
+  assert.equal(posted.status, 201);
+  const postedBody = await posted.json();
+  assert.equal(postedBody.message.isAdmin, true);
+  const teamRead = await (
+    await request("/api/chat?channel=team", first)
+  ).json();
+  assert.equal(teamRead.messages.length, 1);
+  assert.equal(teamRead.messages[0].text, "Welcome team!");
+
+  const eventPost = await request("/api/chat", first, {
+    channel: "event:sprint",
+    text: "Who is joining HackSprint?",
+  });
+  assert.equal(eventPost.status, 201);
+  const eventRead = await (
+    await request("/api/chat?channel=event:sprint", adminSession)
+  ).json();
+  assert.equal(eventRead.messages.length, 1);
+
+  // Non-admin cannot delete admin's message; admin can delete any message
+  assert.equal(
+    (
+      await request(
+        "/api/chat",
+        first,
+        { channel: "team", id: postedBody.message.id },
+        {},
+        "DELETE",
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await request(
+        "/api/chat",
+        adminSession,
+        { channel: "event:sprint", id: eventRead.messages[0].id },
+        {},
+        "DELETE",
+      )
+    ).status,
+    200,
+  );
 });
 test("Review permission depends on server assignment only", async () => {
   assert.equal((await request("/api/review", first)).status, 403);

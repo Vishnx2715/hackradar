@@ -12,6 +12,7 @@ for (const path of [
   "auth/logout",
   "auth/me",
   "board",
+  "chat",
   "discover",
   "review",
 ]) {

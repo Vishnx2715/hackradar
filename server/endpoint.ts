@@ -1,6 +1,10 @@
 import { problem } from "../app/security.js";
 type Handler = (request: Request) => Promise<Response>;
-export function endpoint(actions: Record<string, Handler>, manual = false) {
+export function endpoint(
+  actions: Record<string, Handler>,
+  manual = false,
+  allowChannelQuery = false,
+) {
   return {
     async fetch(request: Request) {
       try {
@@ -14,11 +18,14 @@ export function endpoint(actions: Record<string, Handler>, manual = false) {
           return problem(403, "Forbidden.");
         if (!Object.hasOwn(actions, request.method))
           return problem(405, "Method not allowed.");
-        if (
-          url.search &&
-          !(manual && request.method === "POST" && url.search === "?manual=1")
-        )
-          return problem(400, "Unexpected query.");
+        const validQuery =
+          !url.search ||
+          (manual && request.method === "POST" && url.search === "?manual=1") ||
+          (allowChannelQuery &&
+            request.method === "GET" &&
+            url.searchParams.size === 1 &&
+            url.searchParams.has("channel"));
+        if (!validQuery) return problem(400, "Unexpected query.");
         return await actions[request.method](request);
       } catch (err) {
         const e = err as {

@@ -13,6 +13,7 @@ import {
   LayoutGrid,
   List,
   Layers,
+  MessageSquare,
   Clock3,
   Users,
   Earth,
@@ -83,6 +84,7 @@ import type { Report } from "./feed";
 import { Globe } from "./globe";
 import { Directory, Switches, Discover, location, modes } from "./extras";
 import { calendarSlot, downloadIcs, googleCalendarUrl } from "./calendar";
+import { TeamChat, eventChannelId } from "./chat";
 const uid = () => crypto.randomUUID();
 
 const fmt = (d: string, y = true) =>
@@ -112,7 +114,7 @@ function deadline(e: Hack) {
     (e.time ? " · " + e.time + " IST" : e.deadline ? " · Time unknown" : "")
   );
 }
-const views = ["Events", "Saved", "Workspace"];
+const views = ["Events", "Saved", "Workspace", "Chat"];
 const stages = [
   "Planning",
   "Registered",
@@ -464,7 +466,8 @@ export default function App() {
     [syncing, setSyncing] = useState(false),
     [syncError, setSyncError] = useState(""),
     [accountEmail, setAccountEmail] = useState(""),
-    [isAdmin, setIsAdmin] = useState(false);
+    [isAdmin, setIsAdmin] = useState(false),
+    [chatChannel, setChatChannel] = useState("team");
   const lock = useRef(false),
     recent = useRef<Hack[]>([]);
   const events = records.filter(
@@ -817,7 +820,7 @@ export default function App() {
           </button>
           <nav>
             {views.map((v, i) => {
-              const Icon = [Compass, Bookmark, FolderKanban][i];
+              const Icon = [Compass, Bookmark, FolderKanban, MessageSquare][i];
               return (
                 <button
                   className={tab === i ? "current" : ""}
@@ -935,6 +938,12 @@ export default function App() {
         {!mode && !editing && alert}
         {!ready ? (
           !error && <p className="loading">Loading events…</p>
+        ) : tab === 3 ? (
+          <TeamChat
+            events={events}
+            projects={projects}
+            initialChannel={chatChannel}
+          />
         ) : tab !== 2 ? (
           <>
             <section className="hero">
@@ -1634,6 +1643,16 @@ export default function App() {
                     </button>
                   </>
                 )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChatChannel(eventChannelId(id));
+                    nav(3);
+                  }}
+                >
+                  <MessageSquare />
+                  Event chat
+                </button>
                 <button className="primary" onClick={() => goProject(id)}>
                   <FolderKanban />
                   {project ? "Open project" : "Plan registration"}

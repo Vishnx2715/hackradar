@@ -6,6 +6,67 @@ import { getDb } from "../../../db/index.js";
 import { boards } from "../../../db/schema.js";
 import { and, eq } from "drizzle-orm";
 import { initial, schema, hasDuplicate, invalid } from "../../data.js";
+import type { Board } from "../../data.js";
+
+const SHARED_KEY = "shared-workspace-v1";
+type SharedWorkspace = {
+  events: Board["events"];
+  members: Board["members"];
+  muted: Board["muted"];
+};
+
+async function readShared(): Promise<SharedWorkspace | null> {
+  const [row] = await getDb()
+    .select()
+    .from(boards)
+    .where(eq(boards.id, SHARED_KEY));
+  if (!row) return null;
+  try {
+    return JSON.parse(row.payload) as SharedWorkspace;
+  } catch {
+    return null;
+  }
+}
+
+async function writeShared(data: SharedWorkspace) {
+  const db = getDb();
+  const payload = JSON.stringify({
+    events: data.events.map((e) => ({ ...e, saved: false, notes: "" })),
+    members: data.members,
+    muted: data.muted,
+  });
+  const [existing] = await db
+    .select({ revision: boards.revision })
+    .from(boards)
+    .where(eq(boards.id, SHARED_KEY));
+  if (existing) {
+    await db
+      .update(boards)
+      .set({ revision: existing.revision + 1, payload })
+      .where(eq(boards.id, SHARED_KEY));
+  } else {
+    await db
+      .insert(boards)
+      .values({ id: SHARED_KEY, revision: 1, payload })
+      .onConflictDoNothing();
+  }
+}
+
+function applyShared(board: Board, shared: SharedWorkspace | null): Board {
+  if (!shared) return board;
+  const personal = new Map(
+    board.events.map((e) => [e.id, { saved: e.saved, notes: e.notes }]),
+  );
+  return {
+    ...board,
+    events: shared.events.map((e) => {
+      const own = personal.get(e.id);
+      return own ? { ...e, saved: own.saved, notes: own.notes } : { ...e };
+    }),
+    members: shared.members.map((m) => ({ ...m })),
+    muted: [...shared.muted],
+  };
+}
 
 const reply = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
@@ -14,9 +75,9 @@ export async function GET(req: Request) {
   if (!user) return unauthorizedResponse();
   const key = "user:" + user.id;
   const [row] = await getDb().select().from(boards).where(eq(boards.id, key));
-  const { cache } = await readCache();
+  const [{ cache }, shared] = await Promise.all([readCache(), readShared()]);
   const { name, role, college, email, team } = user;
-  const board = upgrade(
+  const raw = upgrade(
     row
       ? JSON.parse(row.payload)
       : {
@@ -24,12 +85,13 @@ export async function GET(req: Request) {
           profile: { ...initial.profile, name, role, college, email, team },
         },
   );
+  const base = applyShared(raw, shared);
   return reply({
     owner: user.id,
     accountEmail: email,
     isAdmin: isAdminEmail(email),
     revision: row?.revision || 0,
-    board: mergeFeed(board, cache.events),
+    board: mergeFeed(base, cache.events),
     report: cache.report,
   });
 }
@@ -82,10 +144,13 @@ export async function PUT(req: Request) {
       .select()
       .from(boards)
       .where(eq(boards.id, key));
-    const { cache } = await readCache();
+    const [{ cache }, shared] = await Promise.all([readCache(), readShared()]);
     const baseline = schema.parse(
       mergeFeed(
-        upgrade(existingRow ? JSON.parse(existingRow.payload) : initial),
+        applyShared(
+          upgrade(existingRow ? JSON.parse(existingRow.payload) : initial),
+          shared,
+        ),
         cache.events,
       ),
     );
@@ -141,6 +206,13 @@ export async function PUT(req: Request) {
           .set(next)
           .where(and(eq(boards.id, key), eq(boards.revision, revision)))
           .returning({ r: boards.revision });
+  if (saved.length && admin) {
+    await writeShared({
+      events: result.data.events,
+      members: result.data.members,
+      muted: result.data.muted,
+    });
+  }
   return saved.length
     ? reply({ revision: next.revision })
     : reply(
