@@ -481,6 +481,31 @@ export default function App() {
       count: number;
     } | null>(null);
   const shownNotifs = useRef<Set<string>>(new Set());
+  const navRef = useRef<HTMLElement>(null);
+  const [glide, setGlide] = useState<{ left: number; width: number } | null>(
+    null,
+  );
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const measure = () => {
+      const btn = nav.querySelector<HTMLButtonElement>("button.current");
+      if (btn) {
+        setGlide({ left: btn.offsetLeft, width: btn.offsetWidth });
+      }
+    };
+    measure();
+    const ro =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(measure)
+        : null;
+    ro?.observe(nav);
+    window.addEventListener("resize", measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [tab, ready, isAdmin, pendingBadge]);
   useEffect(() => {
     const savedTheme = localStorage.getItem("hr-theme");
     const useDark =
@@ -921,8 +946,17 @@ export default function App() {
             <span className="brandIcon" aria-hidden="true" />
             HackRadar
           </button>
-          <nav className="navTabs" data-tab={tab}>
-            <span className="navGlide" aria-hidden="true" />
+          <nav className="navTabs" ref={navRef} data-tab={tab}>
+            {glide && (
+              <span
+                className="navGlide"
+                aria-hidden="true"
+                style={{
+                  width: glide.width,
+                  transform: `translateX(${glide.left}px)`,
+                }}
+              />
+            )}
             {views.map((v, i) => {
               const Icon = [
                 Compass,
