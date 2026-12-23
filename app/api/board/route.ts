@@ -188,7 +188,44 @@ const stable = (value: unknown): string => {
 const reply = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
-const lastSharedByUser = new Map<string, number>();
+const seenSharedKey = (userId: string) => "seen-shared:" + userId;
+
+async function readSeenShared(
+  db: ReturnType<typeof getDb>,
+  userId: string,
+): Promise<number | undefined> {
+  const [row] = await db
+    .select({ payload: boards.payload })
+    .from(boards)
+    .where(eq(boards.id, seenSharedKey(userId)));
+  if (!row) return undefined;
+  const n = Number(row.payload);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+async function saveSeenShared(
+  db: ReturnType<typeof getDb>,
+  userId: string,
+  rev: number,
+) {
+  const id = seenSharedKey(userId);
+  const payload = String(rev);
+  const [existing] = await db
+    .select({ revision: boards.revision })
+    .from(boards)
+    .where(eq(boards.id, id));
+  if (!existing) {
+    await db
+      .insert(boards)
+      .values({ id, revision: 1, payload })
+      .onConflictDoNothing();
+  } else {
+    await db
+      .update(boards)
+      .set({ revision: existing.revision + 1, payload })
+      .where(eq(boards.id, id));
+  }
+}
 
 export async function GET(req: Request) {
   const user = await getSessionUser(req);
@@ -209,7 +246,7 @@ export async function GET(req: Request) {
       };
   const canSeeTeam = canAccessTeamData(ctx);
   const base = applyShared(raw, sharedRes.data, canSeeTeam);
-  lastSharedByUser.set(user.id, sharedRes.revision);
+  await saveSeenShared(getDb(), user.id, sharedRes.revision);
   const verificationSummary: Record<
     string,
     {
@@ -516,23 +553,11 @@ export async function PUT(req: Request) {
   const willTouchShared =
     (canEditCatalog && (!sameEvents || !sameMuted)) ||
     (canEditTeam && !sameMembers);
+  // Genuine atomic transaction wrapping personal + shared writes (zero partial persistence).
   const observedSharedRev =
     typeof (input as { sharedRevision?: unknown }).sharedRevision === "number"
       ? (input as { sharedRevision: number }).sharedRevision
-      : lastSharedByUser.get(user.id);
-  if (
-    willTouchShared &&
-    typeof observedSharedRev === "number" &&
-    sharedRes.revision !== observedSharedRev
-  ) {
-    return reply(
-      {
-        error:
-          "Shared workspace was updated by another administrator. Reload before saving.",
-      },
-      409,
-    );
-  }
+      : await readSeenShared(db, user.id);
 
   // Keep shared members isolated out of personal rows for non-team members.
   const storedPayload: Board = {
@@ -546,121 +571,158 @@ export async function PUT(req: Request) {
   };
   if (new TextEncoder().encode(next.payload).length > 1400000)
     return problem(413, "Workspace too large.");
-  const saved =
-    revision === 0
-      ? await db
-          .insert(boards)
-          .values({ id: key, ...next })
-          .onConflictDoNothing()
-          .returning({ r: boards.revision })
-      : await db
-          .update(boards)
-          .set(next)
-          .where(and(eq(boards.id, key), eq(boards.revision, revision)))
-          .returning({ r: boards.revision });
 
-  if (!saved.length) {
-    return reply(
-      {
-        error:
-          "A newer version exists. Reload before saving. Copy unsaved edits first.",
-      },
-      409,
-    );
-  }
+  const txOut = await db.transaction(async (tx) => {
+    const [curSharedRow] = await tx
+      .select()
+      .from(boards)
+      .where(eq(boards.id, SHARED_KEY));
+    const curSharedRev = curSharedRow?.revision || 0;
+    const prevShared: SharedWorkspace | null = curSharedRow
+      ? (JSON.parse(curSharedRow.payload) as SharedWorkspace)
+      : null;
 
-  let nextSharedRev = sharedRes.revision;
-  if (canEditCatalog || canEditTeam) {
-    const curSharedRes = await readShared();
     if (
       willTouchShared &&
       typeof observedSharedRev === "number" &&
-      curSharedRes.revision !== observedSharedRev
+      curSharedRev !== observedSharedRev
     ) {
-      return reply(
-        {
-          error:
-            "Shared workspace was updated by another administrator. Reload before saving.",
-        },
-        409,
-      );
+      return {
+        conflict:
+          "Shared workspace was updated by another administrator. Reload before saving.",
+      };
     }
-    const prevShared = curSharedRes.data;
-    const baseById = new Map(
-      baseline.events.map((ev) => [ev.id, stripPersonal(ev)]),
-    );
-    const nextById = new Map(
-      result.data.events.map((ev) => [ev.id, stripPersonal(ev)]),
-    );
-    const curEvents = (prevShared?.events || baseline.events).slice();
-    let mergedEvents = curEvents;
-    if (canEditCatalog && !sameEvents) {
-      const patches = new Map<string, Record<string, unknown>>();
-      const added: typeof result.data.events = [];
-      const removed = new Set<string>();
-      for (const [eid, nextEv] of nextById) {
-        const prevEv = baseById.get(eid);
-        if (!prevEv) {
-          added.push(result.data.events.find((x) => x.id === eid)!);
-          continue;
-        }
-        const patch: Record<string, unknown> = {};
-        for (const k of Object.keys(nextEv) as Array<keyof typeof nextEv>) {
-          if (stable(nextEv[k]) !== stable(prevEv[k])) patch[k] = nextEv[k];
-        }
-        if (Object.keys(patch).length > 0) patches.set(eid, patch);
-      }
-      for (const eid of baseById.keys()) {
-        if (!nextById.has(eid)) removed.add(eid);
-      }
-      const patchedIds = new Set<string>();
-      mergedEvents = curEvents
-        .filter((ev) => !removed.has(ev.id))
-        .map((ev) => {
-          const patch = patches.get(ev.id);
-          if (patch) {
-            patchedIds.add(ev.id);
-            return { ...ev, ...patch } as (typeof result.data.events)[number];
-          }
-          return ev;
-        });
-      // Upsert repaired starters that were edited even if absent from legacy shared-workspace-v1.
-      for (const [eid] of patches) {
-        if (!patchedIds.has(eid)) {
-          const full = result.data.events.find((x) => x.id === eid);
-          if (full) mergedEvents.push(full);
-        }
-      }
-      for (const addEv of added) {
-        if (!mergedEvents.some((ev) => ev.id === addEv.id)) {
-          mergedEvents.unshift(addEv);
-        }
-      }
-    }
-    const updatedShared: SharedWorkspace = {
-      events: mergedEvents,
-      muted:
-        canEditCatalog && !sameMuted
-          ? result.data.muted
-          : prevShared?.muted || baseline.muted,
-      members:
-        canEditTeam && !sameMembers
-          ? result.data.members
-          : prevShared?.members || [],
-    };
-    const sharedSaved = await writeShared(updatedShared);
-    if (!sharedSaved) {
-      return reply(
-        {
-          error:
-            "Personal board saved, but shared workspace update conflicted. Reload and retry.",
-        },
-        409,
-      );
-    }
-    nextSharedRev = curSharedRes.revision + 1;
-    lastSharedByUser.set(user.id, nextSharedRev);
-  }
 
-  return reply({ revision: next.revision, sharedRevision: nextSharedRev });
+    const saved =
+      revision === 0
+        ? await tx
+            .insert(boards)
+            .values({ id: key, ...next })
+            .onConflictDoNothing()
+            .returning({ r: boards.revision })
+        : await tx
+            .update(boards)
+            .set(next)
+            .where(and(eq(boards.id, key), eq(boards.revision, revision)))
+            .returning({ r: boards.revision });
+
+    if (!saved.length) {
+      return {
+        conflict:
+          "A newer version exists. Reload before saving. Copy unsaved edits first.",
+      };
+    }
+
+    let nextSharedRev = curSharedRev;
+    if (canEditCatalog || canEditTeam) {
+      const baseById = new Map(
+        baseline.events.map((ev) => [ev.id, stripPersonal(ev)]),
+      );
+      const nextById = new Map(
+        result.data.events.map((ev) => [ev.id, stripPersonal(ev)]),
+      );
+      const curEvents = (prevShared?.events || baseline.events).slice();
+      let mergedEvents = curEvents;
+      if (canEditCatalog && !sameEvents) {
+        const patches = new Map<string, Record<string, unknown>>();
+        const added: typeof result.data.events = [];
+        const removed = new Set<string>();
+        for (const [eid, nextEv] of nextById) {
+          const prevEv = baseById.get(eid);
+          if (!prevEv) {
+            added.push(result.data.events.find((x) => x.id === eid)!);
+            continue;
+          }
+          const patch: Record<string, unknown> = {};
+          for (const k of Object.keys(nextEv) as Array<keyof typeof nextEv>) {
+            if (stable(nextEv[k]) !== stable(prevEv[k])) patch[k] = nextEv[k];
+          }
+          if (Object.keys(patch).length > 0) patches.set(eid, patch);
+        }
+        for (const eid of baseById.keys()) {
+          if (!nextById.has(eid)) removed.add(eid);
+        }
+        const patchedIds = new Set<string>();
+        mergedEvents = curEvents
+          .filter((ev) => !removed.has(ev.id))
+          .map((ev) => {
+            const patch = patches.get(ev.id);
+            if (patch) {
+              patchedIds.add(ev.id);
+              return { ...ev, ...patch } as (typeof result.data.events)[number];
+            }
+            return ev;
+          });
+        for (const [eid] of patches) {
+          if (!patchedIds.has(eid)) {
+            const full = result.data.events.find((x) => x.id === eid);
+            if (full) mergedEvents.push(full);
+          }
+        }
+        for (const addEv of added) {
+          if (!mergedEvents.some((ev) => ev.id === addEv.id)) {
+            mergedEvents.unshift(addEv);
+          }
+        }
+      }
+      const updatedSharedPayload = JSON.stringify({
+        events: mergedEvents.map((e) => ({
+          ...e,
+          saved: false,
+          category: "",
+          notes: "",
+        })),
+        muted:
+          canEditCatalog && !sameMuted
+            ? result.data.muted
+            : prevShared?.muted || baseline.muted,
+        members:
+          canEditTeam && !sameMembers
+            ? result.data.members
+            : prevShared?.members || [],
+      });
+      const sharedWrite = !curSharedRow
+        ? await tx
+            .insert(boards)
+            .values({
+              id: SHARED_KEY,
+              revision: 1,
+              payload: updatedSharedPayload,
+            })
+            .onConflictDoNothing()
+            .returning({ r: boards.revision })
+        : await tx
+            .update(boards)
+            .set({ revision: curSharedRev + 1, payload: updatedSharedPayload })
+            .where(
+              and(
+                eq(boards.id, SHARED_KEY),
+                eq(boards.revision, curSharedRev),
+              ),
+            )
+            .returning({ r: boards.revision });
+      if (!sharedWrite.length) {
+        throw new Error("SHARED_CONFLICT");
+      }
+      nextSharedRev = sharedWrite[0].r;
+    }
+    return { revision: next.revision, sharedRevision: nextSharedRev };
+  }).catch((err: unknown) => {
+    if (err instanceof Error && err.message === "SHARED_CONFLICT") {
+      return {
+        conflict:
+          "Shared workspace changed concurrently. Reload and retry your edit.",
+      };
+    }
+    throw err;
+  });
+
+  if ("conflict" in txOut) {
+    return reply({ error: txOut.conflict }, 409);
+  }
+  await saveSeenShared(db, user.id, txOut.sharedRevision);
+  return reply({
+    revision: txOut.revision,
+    sharedRevision: txOut.sharedRevision,
+  });
 }

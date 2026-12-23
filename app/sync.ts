@@ -134,7 +134,7 @@ export async function synchronize(
         cache.report.lastSuccessfulVerificationMs;
     }
     next.report.nextEligibleAt = nextEligibility(next, finished);
-    if (!(await writeCache(revision, next))) {
+    if (!(await writeCacheIfLeaseOwner(revision, next, leaseToken))) {
       return { cache: (await readCache()).cache, result: "conflict" };
     }
     await cleanup().catch(() =>
@@ -146,6 +146,44 @@ export async function synchronize(
   } finally {
     await releaseFeedLease(leaseToken).catch(() => {});
   }
+}
+
+export async function writeCacheIfLeaseOwner(
+  revision: number,
+  next: Cache,
+  leaseToken: string,
+): Promise<boolean> {
+  const db = getDb();
+  return db.transaction(async (tx) => {
+    const [leaseRow] = await tx
+      .select()
+      .from(boards)
+      .where(eq(boards.id, leaseId));
+    if (!leaseRow) return false;
+    let lease: LeaseRecord | null = null;
+    try {
+      lease = JSON.parse(leaseRow.payload) as LeaseRecord;
+    } catch {
+      return false;
+    }
+    // Fencing check: expired or superseded lease owners can NEVER commit stale cache results.
+    if (!lease || lease.token !== leaseToken || lease.expiresAt <= Date.now()) {
+      return false;
+    }
+    const data = { revision: revision + 1, payload: JSON.stringify(next) };
+    const saved = revision
+      ? await tx
+          .update(boards)
+          .set(data)
+          .where(and(eq(boards.id, id), eq(boards.revision, revision)))
+          .returning({ id: boards.id })
+      : await tx
+          .insert(boards)
+          .values({ ...data, id })
+          .onConflictDoNothing()
+          .returning({ id: boards.id });
+    return saved.length > 0;
+  });
 }
 
 export async function writeCache(revision: number, next: Cache) {

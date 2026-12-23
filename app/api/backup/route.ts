@@ -15,7 +15,48 @@ import { initial, schema } from "../../data.js";
 import type { Board } from "../../data.js";
 import { initialCatalog, repairCatalog, upgrade } from "../../catalog.js";
 
-const lastPreviewStores = new Map<string, Record<string, number>>();
+// Database-backed preview store revisions (safe across serverless instances).
+const previewKey = (userId: string) => "backup-preview:" + userId;
+
+async function readSavedPreviewStores(
+  db: ReturnType<typeof getDb>,
+  userId: string,
+): Promise<Record<string, number> | undefined> {
+  const [row] = await db
+    .select({ payload: boards.payload })
+    .from(boards)
+    .where(eq(boards.id, previewKey(userId)));
+  if (!row) return undefined;
+  try {
+    return JSON.parse(row.payload) as Record<string, number>;
+  } catch {
+    return undefined;
+  }
+}
+
+async function savePreviewStores(
+  db: ReturnType<typeof getDb>,
+  userId: string,
+  map: Record<string, number>,
+) {
+  const id = previewKey(userId);
+  const payload = JSON.stringify(map);
+  const [existing] = await db
+    .select({ revision: boards.revision })
+    .from(boards)
+    .where(eq(boards.id, id));
+  if (!existing) {
+    await db
+      .insert(boards)
+      .values({ id, revision: 1, payload })
+      .onConflictDoNothing();
+  } else {
+    await db
+      .update(boards)
+      .set({ revision: existing.revision + 1, payload })
+      .where(eq(boards.id, id));
+  }
+}
 
 async function snapshotAdminStoreRevisions(
   db: ReturnType<typeof getDb>,
@@ -64,6 +105,7 @@ const restoreReqSchema = z
     strategy: z.enum(["merge", "replace"]).optional().default("merge"),
     confirm: z.boolean().optional().default(false),
     expectedRevision: z.number().int().min(0).optional(),
+    storeRevisions: z.record(z.string(), z.number().int().min(0)).optional(),
     backup: z.unknown(),
   })
   .strict();
@@ -291,7 +333,7 @@ export async function POST(req: Request) {
         ? await snapshotAdminStoreRevisions(db)
         : undefined;
     if (storeRevisions) {
-      lastPreviewStores.set(user.id, storeRevisions);
+      await savePreviewStores(db, user.id, storeRevisions);
     }
     return reply({
       mode: "preview",
@@ -304,39 +346,10 @@ export async function POST(req: Request) {
     });
   }
 
-  if (
-    typeof parsedReq.data.expectedRevision === "number" &&
-    parsedReq.data.expectedRevision !== (existingRow?.revision || 0)
-  ) {
-    return problem(
-      409,
-      "Workspace changed since preview. Run preview again before restoring.",
-    );
-  }
-  if (parsedBackup.scope === "admin" && admin) {
-    const expectedStores = lastPreviewStores.get(user.id);
-    if (expectedStores) {
-      const currentStores = await snapshotAdminStoreRevisions(db);
-      const keys = new Set([
-        ...Object.keys(expectedStores),
-        ...Object.keys(currentStores),
-      ]);
-      for (const k of keys) {
-        if ((expectedStores[k] || 0) !== (currentStores[k] || 0)) {
-          return problem(
-            409,
-            "Chat or hub records changed since preview. Run preview again before restoring.",
-          );
-        }
-      }
-    }
-  }
-
   if (parsedReq.data.strategy === "replace" && !parsedReq.data.confirm) {
     return problem(400, "Explicit confirmation required before replacing data.");
   }
 
-  // Merge safely preserves existing unrelated records; replace overwrites only caller's personal scope.
   const nextPersonalBoard: Board =
     parsedReq.data.strategy === "replace"
       ? {
@@ -372,100 +385,157 @@ export async function POST(req: Request) {
     return problem(413, "Restored workspace exceeds 1.4 MB limit.");
   }
 
-  const nextRev = (existingRow?.revision || 0) + 1;
-  const saved = !existingRow
-    ? await db
-        .insert(boards)
-        .values({ id: key, revision: 1, payload })
-        .onConflictDoNothing()
-        .returning({ r: boards.revision })
-    : await db
-        .update(boards)
-        .set({ revision: nextRev, payload })
-        .where(
-          and(eq(boards.id, key), eq(boards.revision, existingRow.revision)),
-        )
-        .returning({ r: boards.revision });
-  if (!saved.length) {
-    return problem(409, "Workspace changed during restore. Please retry.");
-  }
+  const expectedStores =
+    parsedReq.data.storeRevisions ??
+    (parsedBackup.scope === "admin" && admin
+      ? await readSavedPreviewStores(db, user.id)
+      : undefined);
 
-  // Restore exported admin stores (chats & hub) when restoring an admin-scoped backup.
-  if (parsedBackup.scope === "admin" && admin) {
-    if (parsedBackup.chats && typeof parsedBackup.chats === "object") {
-      for (const [channel, msgs] of Object.entries(parsedBackup.chats)) {
-        if (!Array.isArray(msgs)) continue;
-        const chatKey = "chat:" + channel;
-        const [curChat] = await db
-          .select()
+  // Genuine atomic multi-store transaction: any revision conflict or DB error
+  // rolls back personal board, chat, and hub restores together.
+  const txResult = await db.transaction(async (tx) => {
+    const [curUserRow] = await tx
+      .select()
+      .from(boards)
+      .where(eq(boards.id, key));
+    if (
+      typeof parsedReq.data.expectedRevision === "number" &&
+      parsedReq.data.expectedRevision !== (curUserRow?.revision || 0)
+    ) {
+      return {
+        conflict:
+          "Workspace changed since preview. Run preview again before restoring.",
+      };
+    }
+    if (parsedBackup.scope === "admin" && admin && expectedStores) {
+      const [chatRows, hubRows] = await Promise.all([
+        tx
+          .select({ id: boards.id, revision: boards.revision })
           .from(boards)
-          .where(eq(boards.id, chatKey));
-        let nextMessages = msgs;
-        if (parsedReq.data.strategy === "merge" && curChat) {
-          try {
-            const existing = (JSON.parse(curChat.payload) as { messages?: unknown[] })
-              .messages;
-            if (Array.isArray(existing)) {
-              const seen = new Set(
-                existing.map((m) =>
-                  m && typeof m === "object" && "id" in m
-                    ? String((m as { id?: unknown }).id)
-                    : JSON.stringify(m),
-                ),
-              );
-              nextMessages = [
-                ...existing,
-                ...msgs.filter((m) => {
-                  const id =
+          .where(like(boards.id, "chat:%")),
+        tx
+          .select({ id: boards.id, revision: boards.revision })
+          .from(boards)
+          .where(eq(boards.id, "hub-v1")),
+      ]);
+      const currentStores: Record<string, number> = {};
+      for (const r of chatRows) currentStores[r.id] = r.revision;
+      for (const r of hubRows) currentStores[r.id] = r.revision;
+      const keys = new Set([
+        ...Object.keys(expectedStores),
+        ...Object.keys(currentStores),
+      ]);
+      for (const k of keys) {
+        if ((expectedStores[k] || 0) !== (currentStores[k] || 0)) {
+          return {
+            conflict:
+              "Chat or hub records changed since preview. Run preview again before restoring.",
+          };
+        }
+      }
+    }
+
+    const nextRev = (curUserRow?.revision || 0) + 1;
+    const saved = !curUserRow
+      ? await tx
+          .insert(boards)
+          .values({ id: key, revision: 1, payload })
+          .onConflictDoNothing()
+          .returning({ r: boards.revision })
+      : await tx
+          .update(boards)
+          .set({ revision: nextRev, payload })
+          .where(
+            and(eq(boards.id, key), eq(boards.revision, curUserRow.revision)),
+          )
+          .returning({ r: boards.revision });
+    if (!saved.length) {
+      return { conflict: "Workspace changed during restore. Please retry." };
+    }
+
+    if (parsedBackup.scope === "admin" && admin) {
+      if (parsedBackup.chats && typeof parsedBackup.chats === "object") {
+        for (const [channel, msgs] of Object.entries(parsedBackup.chats)) {
+          if (!Array.isArray(msgs)) continue;
+          const chatKey = "chat:" + channel;
+          const [curChat] = await tx
+            .select()
+            .from(boards)
+            .where(eq(boards.id, chatKey));
+          let nextMessages = msgs;
+          if (parsedReq.data.strategy === "merge" && curChat) {
+            try {
+              const existing = (
+                JSON.parse(curChat.payload) as { messages?: unknown[] }
+              ).messages;
+              if (Array.isArray(existing)) {
+                const seen = new Set(
+                  existing.map((m) =>
                     m && typeof m === "object" && "id" in m
                       ? String((m as { id?: unknown }).id)
-                      : JSON.stringify(m);
-                  return !seen.has(id);
-                }),
-              ];
+                      : JSON.stringify(m),
+                  ),
+                );
+                nextMessages = [
+                  ...existing,
+                  ...msgs.filter((m) => {
+                    const id =
+                      m && typeof m === "object" && "id" in m
+                        ? String((m as { id?: unknown }).id)
+                        : JSON.stringify(m);
+                    return !seen.has(id);
+                  }),
+                ];
+              }
+            } catch {
+              nextMessages = msgs;
             }
-          } catch {
-            nextMessages = msgs;
+          }
+          const chatPayload = JSON.stringify({ messages: nextMessages });
+          if (!curChat) {
+            await tx
+              .insert(boards)
+              .values({ id: chatKey, revision: 1, payload: chatPayload })
+              .onConflictDoNothing();
+          } else {
+            await tx
+              .update(boards)
+              .set({ revision: curChat.revision + 1, payload: chatPayload })
+              .where(eq(boards.id, chatKey));
           }
         }
-        const chatPayload = JSON.stringify({ messages: nextMessages });
-        if (!curChat) {
-          await db
+      }
+      if (parsedBackup.hub && typeof parsedBackup.hub === "object") {
+        const [curHub] = await tx
+          .select()
+          .from(boards)
+          .where(eq(boards.id, "hub-v1"));
+        const hubPayload = JSON.stringify(parsedBackup.hub);
+        if (!curHub) {
+          await tx
             .insert(boards)
-            .values({ id: chatKey, revision: 1, payload: chatPayload })
+            .values({ id: "hub-v1", revision: 1, payload: hubPayload })
             .onConflictDoNothing();
-        } else {
-          await db
+        } else if (parsedReq.data.strategy === "replace") {
+          await tx
             .update(boards)
-            .set({ revision: curChat.revision + 1, payload: chatPayload })
-            .where(eq(boards.id, chatKey));
+            .set({ revision: curHub.revision + 1, payload: hubPayload })
+            .where(eq(boards.id, "hub-v1"));
         }
       }
     }
-    if (parsedBackup.hub && typeof parsedBackup.hub === "object") {
-      const [curHub] = await db
-        .select()
-        .from(boards)
-        .where(eq(boards.id, "hub-v1"));
-      const hubPayload = JSON.stringify(parsedBackup.hub);
-      if (!curHub) {
-        await db
-          .insert(boards)
-          .values({ id: "hub-v1", revision: 1, payload: hubPayload })
-          .onConflictDoNothing();
-      } else if (parsedReq.data.strategy === "replace") {
-        await db
-          .update(boards)
-          .set({ revision: curHub.revision + 1, payload: hubPayload })
-          .where(eq(boards.id, "hub-v1"));
-      }
-    }
+
+    return { revision: saved[0].r };
+  });
+
+  if ("conflict" in txResult && txResult.conflict) {
+    return problem(409, txResult.conflict);
   }
 
   return reply({
     mode: "apply",
     strategy: parsedReq.data.strategy,
-    revision: saved[0].r,
+    revision: txResult.revision,
     diff,
   });
 }
