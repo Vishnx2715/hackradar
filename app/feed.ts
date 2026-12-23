@@ -2,6 +2,14 @@ import { limitedText } from "./body.js";
 import { starters } from "./catalog.js";
 import { canonical, duplicate, type Hack, status } from "./data.js";
 import {
+  classifyFailure,
+  computeBackoffMs,
+  FRESH_MS,
+  parseRetryAfterMs,
+  type FailureKind,
+  type RefreshStatus,
+} from "./timing.js";
+import {
   registrationRules,
   candidate,
   devfolio,
@@ -13,19 +21,53 @@ import {
   type Listing,
 } from "./providers.js";
 
+export type SourceState = {
+  sourceId: string;
+  operationType: "discovery" | "verify";
+  lastAttemptAt: string;
+  lastSuccessAt?: string;
+  lastFailureAt?: string;
+  nextEligibleAt?: number;
+  consecutiveFailures: number;
+  lastFailureReason?: string;
+  lastFailureKind?: FailureKind;
+  attemptedCount: number;
+  successfulCount: number;
+  failedCount: number;
+  deferredCount: number;
+  newEventCount: number;
+  durationMs: number;
+};
+
+export type CollectOptions = {
+  budgetMs?: number;
+  maxConcurrency?: number;
+  nowMs?: number;
+};
+
 export type Report = {
   attempt: string;
   attemptMs?: number;
   successMs?: number;
   success: string;
+  status?: RefreshStatus;
+  lastSuccessfulDiscoveryAt?: string;
+  lastSuccessfulDiscoveryMs?: number;
+  lastSuccessfulVerificationAt?: string;
+  lastSuccessfulVerificationMs?: number;
+  nextEligibleAt?: number;
+  retryAfterMs?: number;
   page: number;
   verified: number;
   added: number;
   unavailable: number;
+  deferred?: number;
+  durationMs?: number;
   failures?: Record<string, number>;
   review: number;
   scanned: number;
   discovery: boolean;
+  sources?: Record<string, SourceState>;
   log: { name: string; detail: string; at: string }[];
   alerts: string[];
 };
@@ -63,8 +105,14 @@ async function read(url: string) {
     redirect: "manual",
     signal: AbortSignal.timeout(5100),
   });
-  if (!r.ok || Number(r.headers.get("content-length")) > 2200000)
-    throw Error("HTTP " + r.status);
+  if (!r.ok || Number(r.headers.get("content-length")) > 2200000) {
+    const err = new Error("HTTP " + r.status) as Error & {
+      retryAfterMs?: number;
+    };
+    const retryAfter = parseRetryAfterMs(r.headers.get("retry-after"));
+    if (retryAfter !== undefined) err.retryAfterMs = retryAfter;
+    throw err;
+  }
   const body = await limitedText(r.body, 2200000);
   if (!body || body.length > 2200000) throw Error("Source unavailable");
   return body;
@@ -90,16 +138,60 @@ export async function collect(
   previous: Cache,
   now: string,
   request = read,
+  options: CollectOptions = {},
 ): Promise<Cache> {
   const prev = previous.report;
+  const nowMs = options.nowMs ?? Date.now();
+  const budgetMs = options.budgetMs ?? 20000;
+  const maxConcurrency = Math.max(1, Math.min(options.maxConcurrency ?? 5, 10));
+  const nextPage = prev.page < 2 || prev.page >= 60 ? 2 : prev.page + 1;
+  const prevSources = prev.sources || {};
+  const sources: Record<string, SourceState> = {};
+
+  function getSource(
+    sourceId: string,
+    operationType: "discovery" | "verify",
+  ): SourceState {
+    if (!sources[sourceId]) {
+      const old = prevSources[sourceId];
+      sources[sourceId] = {
+        sourceId,
+        operationType,
+        lastAttemptAt: now,
+        lastSuccessAt: old?.lastSuccessAt,
+        lastFailureAt: old?.lastFailureAt,
+        nextEligibleAt: old?.nextEligibleAt,
+        consecutiveFailures: old?.consecutiveFailures || 0,
+        lastFailureReason: old?.lastFailureReason,
+        lastFailureKind: old?.lastFailureKind,
+        attemptedCount: 0,
+        successfulCount: 0,
+        failedCount: 0,
+        deferredCount: 0,
+        newEventCount: 0,
+        durationMs: 0,
+      };
+    }
+    return sources[sourceId];
+  }
+
+  let maxRetryAfterMs = 0;
   const report: Report = {
     ...emptyCache.report,
     log: [...prev.log],
     alerts: [...prev.alerts],
     attempt: now,
+    attemptMs: nowMs,
     failures: {},
+    deferred: 0,
     success: prev.success,
-    page: prev.page < 2 || prev.page >= 60 ? 2 : prev.page + 1,
+    successMs: prev.successMs,
+    lastSuccessfulDiscoveryAt: prev.lastSuccessfulDiscoveryAt,
+    lastSuccessfulDiscoveryMs: prev.lastSuccessfulDiscoveryMs,
+    lastSuccessfulVerificationAt: prev.lastSuccessfulVerificationAt,
+    lastSuccessfulVerificationMs: prev.lastSuccessfulVerificationMs,
+    page: prev.page || 1,
+    sources,
   };
   const hashes = { ...previous.hashes };
   const events = new Map(
@@ -116,36 +208,53 @@ export async function collect(
   const queue: Hack[] = [];
   const log = (name: string, detail: string) =>
     report.log.unshift({ name, detail, at: now });
-  function failed(reason: unknown) {
+  function failed(reason: unknown, source?: SourceState) {
     report.unavailable++;
-    const failure =
-      reason instanceof Error
-        ? /^HTTP \d+$/.test(reason.message)
-          ? reason.message
-          : reason.name
-        : "Unavailable";
-    report.failures![failure] = (report.failures![failure] || 0) + 1;
+    const info = classifyFailure(reason);
+    report.failures![info.code] = (report.failures![info.code] || 0) + 1;
+    if (typeof info.retryAfterMs === "number" && info.retryAfterMs > 0) {
+      maxRetryAfterMs = Math.max(maxRetryAfterMs, info.retryAfterMs);
+    }
+    if (source) {
+      source.failedCount++;
+      source.lastFailureAt = now;
+      source.lastFailureReason = info.code;
+      source.lastFailureKind = info.kind;
+    }
   }
-  const jobs = [1, report.page];
+  const discSource = getSource("devpost:discovery", "discovery");
+  const discStarted = Date.now();
+  const jobs = [1, nextPage];
+  discSource.attemptedCount = jobs.length;
   const results = await Promise.allSettled(
     jobs.map(async (page) => {
       const response = JSON.parse(
         await request(endpoint + (page === 1 ? "" : "?page=" + page)),
       );
-      if (!Array.isArray(response?.hackathons)) throw Error();
+      if (!Array.isArray(response?.hackathons)) {
+        throw new SyntaxError("Invalid discovery JSON format");
+      }
       return response.hackathons.slice(0, 12) as Listing[];
     }),
   );
-  report.discovery =
-    results[0].status === "fulfilled" && !!results[0].value.length;
+  discSource.durationMs = Date.now() - discStarted;
+  // Valid response (even zero results!) counts as a successful discovery call.
+  const page1Ok = results[0].status === "fulfilled";
+  const page2Ok = results[1].status === "fulfilled";
+  report.discovery = page1Ok;
+  if (page1Ok) {
+    report.lastSuccessfulDiscoveryAt = now;
+    report.lastSuccessfulDiscoveryMs = nowMs;
+  }
   for (const [k, res] of results.entries()) {
     if (res.status === "rejected") {
-      failed(res.reason);
+      failed(res.reason, discSource);
       continue;
     }
-    if (!res.value.length && k === 1) {
-      report.page = 1;
-      continue;
+    discSource.successfulCount++;
+    if (k === 1) {
+      // Only advance pagination when page 2 actually succeeded.
+      report.page = res.value.length === 0 ? 1 : nextPage;
     }
     for (const row of res.value) {
       const e = candidate(row);
@@ -160,6 +269,23 @@ export async function collect(
         continue;
       queue.push(e);
     }
+  }
+  // If page 2 failed, keep previous page so it is retried next time.
+  if (!page2Ok && prev.page >= 2) report.page = prev.page;
+  if (discSource.failedCount === 0) {
+    discSource.consecutiveFailures = 0;
+    discSource.lastSuccessAt = now;
+    discSource.nextEligibleAt = nowMs + FRESH_MS;
+  } else {
+    discSource.consecutiveFailures =
+      (prevSources["devpost:discovery"]?.consecutiveFailures || 0) + 1;
+    discSource.nextEligibleAt =
+      nowMs +
+      computeBackoffMs(
+        discSource.consecutiveFailures,
+        discSource.lastFailureKind || "temporary",
+        maxRetryAfterMs || undefined,
+      );
   }
   const fixed = known.filter(
     (e) =>
@@ -185,10 +311,6 @@ export async function collect(
   const started = Date.now();
   async function next() {
     for (let job = plan.shift(); job; job = plan.shift()) {
-      if (Date.now() - started > 20000) {
-        report.unavailable++;
-        continue;
-      }
       const e = job,
         key = canonical(e.link),
         fresh = !e.verified;
@@ -196,8 +318,21 @@ export async function collect(
       const dp = safePost(e.link),
         df = /^https:\/\/[a-z\d-]+\.devfolio\.co\/overview$/.test(e.link);
       if (!dp && !starters.some((s) => s.link === e.link)) continue;
+      const srcId = dp
+        ? "devpost:verify"
+        : df
+          ? "devfolio:verify"
+          : "organizer:verify";
+      const src = getSource(srcId, "verify");
+      if (Date.now() - started > budgetMs) {
+        report.deferred = (report.deferred || 0) + 1;
+        src.deferredCount++;
+        continue;
+      }
       const url = df ? e.link.replace(/overview$/, "schedule") : e.link;
       report.scanned++;
+      src.attemptedCount++;
+      const itemStart = Date.now();
       try {
         const html = await request(url);
         let item = dp
@@ -225,7 +360,7 @@ export async function collect(
               report.review++;
             }
           } catch (reason) {
-            failed(reason);
+            failed(reason, src);
           }
         }
         if (!dp && !df && !item) {
@@ -236,7 +371,7 @@ export async function collect(
             ?.slice(0, 30)
             .join(" ");
           if (!lines) {
-            report.unavailable++;
+            failed(new Error("Incomplete HTML"), src);
             continue;
           }
           const hash = lines
@@ -256,10 +391,12 @@ export async function collect(
           }
           hashes[key] = hash;
           report.review++;
+          src.successfulCount++;
           continue;
         }
         if (!item || !accept(item, now, fresh)) {
           report.review++;
+          src.successfulCount++;
           continue;
         }
         verified.push({
@@ -267,13 +404,16 @@ export async function collect(
           refreshed: now,
           checked: fresh ? now.slice(0, 10) : e.checked,
         });
+        src.successfulCount++;
         report.alerts = report.alerts.filter((x) => x !== key);
       } catch (reason) {
-        failed(reason);
+        failed(reason, src);
+      } finally {
+        src.durationMs += Date.now() - itemStart;
       }
     }
   }
-  await Promise.all(Array.from({ length: 5 }, () => next()));
+  await Promise.all(Array.from({ length: maxConcurrency }, () => next()));
   for (const e of verified) {
     const key = canonical(e.link),
       old = events.get(key) || known.find((x) => canonical(x.link) === key);
@@ -285,6 +425,7 @@ export async function collect(
       )
         continue;
       report.added++;
+      discSource.newEventCount++;
       log(e.name, "New verified listing");
     } else {
       const changes = tracked
@@ -295,7 +436,63 @@ export async function collect(
     events.set(key, e);
     report.verified++;
   }
-  if (report.verified) report.success = now;
+  // Finalize per-source retry eligibility & failure counters.
+  for (const src of Object.values(sources)) {
+    if (src.sourceId === "devpost:discovery") continue;
+    if (src.failedCount === 0 && src.deferredCount === 0) {
+      if (src.successfulCount > 0) {
+        src.consecutiveFailures = 0;
+        src.lastSuccessAt = now;
+        src.nextEligibleAt = nowMs + FRESH_MS;
+      }
+    } else if (src.failedCount > 0) {
+      src.consecutiveFailures =
+        (prevSources[src.sourceId]?.consecutiveFailures || 0) + 1;
+      src.nextEligibleAt =
+        nowMs +
+        computeBackoffMs(
+          src.consecutiveFailures,
+          src.lastFailureKind || "temporary",
+          maxRetryAfterMs || undefined,
+        );
+    } else if (src.deferredCount > 0) {
+      src.nextEligibleAt = nowMs + computeBackoffMs(1, "budget");
+    }
+  }
+  if (report.verified > 0) {
+    report.lastSuccessfulVerificationAt = now;
+    report.lastSuccessfulVerificationMs = nowMs;
+  }
+  // Classify refresh outcome accurately — NEVER mark partial failure as global SUCCESS.
+  const hasFailures = report.unavailable > 0;
+  const hasDeferred = (report.deferred || 0) > 0;
+  const anySucceeded = page1Ok || page2Ok || report.verified > 0;
+  let refreshStatus: RefreshStatus;
+  if (!hasFailures && !hasDeferred && anySucceeded) {
+    refreshStatus = "SUCCESS";
+  } else if (anySucceeded && (hasFailures || hasDeferred)) {
+    refreshStatus = "PARTIAL_SUCCESS";
+  } else if (hasDeferred && !hasFailures) {
+    refreshStatus = "DEFERRED";
+  } else {
+    refreshStatus = "FAILED";
+  }
+  report.status = refreshStatus;
+  if (maxRetryAfterMs > 0) report.retryAfterMs = maxRetryAfterMs;
+  report.durationMs = Date.now() - started;
+  if (refreshStatus === "SUCCESS") {
+    report.success = now;
+    report.successMs = nowMs;
+  }
+  const retryTimes = Object.values(sources)
+    .filter((s) => s.consecutiveFailures > 0 && s.nextEligibleAt)
+    .map((s) => s.nextEligibleAt!);
+  report.nextEligibleAt =
+    refreshStatus === "SUCCESS"
+      ? nowMs + FRESH_MS
+      : retryTimes.length > 0
+        ? Math.min(...retryTimes)
+        : nowMs + computeBackoffMs(1, hasDeferred ? "budget" : "temporary");
   report.log = report.log.slice(0, 40);
   return {
     report,

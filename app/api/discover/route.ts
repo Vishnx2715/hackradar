@@ -5,7 +5,24 @@ import { type Cache } from "../../feed.js";
 
 const response = ({ report, events }: Cache, result = "cached") =>
   Response.json(
-    { report, events, result },
+    {
+      report,
+      events,
+      result,
+      status: report.status || (report.attempt ? "PARTIAL_SUCCESS" : "NEVER_CHECKED"),
+      lastAttemptAt: report.attempt || "",
+      lastSuccessAt: report.success || "",
+      lastSuccessfulDiscoveryAt: report.lastSuccessfulDiscoveryAt || "",
+      nextEligibleAt: report.nextEligibleAt || 0,
+      retryAfterMs: report.retryAfterMs || 0,
+      checkedCount: report.scanned,
+      verifiedCount: report.verified,
+      newCount: report.added,
+      failedCount: report.unavailable,
+      deferredCount: report.deferred || 0,
+      durationMs: report.durationMs || 0,
+      sources: report.sources || {},
+    },
     { headers: { "Cache-Control": "no-store" } },
   );
 export async function GET(request: Request) {

@@ -109,20 +109,47 @@ export function Discover({
   const r = report,
     stamp = (d: string) =>
       d ? d.replace("T", " ") + " IST" : "No successful check yet";
+  const fmtEpoch = (ms?: number) =>
+    ms
+      ? new Date(ms).toLocaleString("en-IN", {
+          day: "numeric",
+          month: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: true,
+          timeZone: "Asia/Kolkata",
+        }) + " IST"
+      : "Eligible on next visit";
+  const statusHeadline = syncing
+    ? "Checking official sources…"
+    : error
+      ? "Using saved listings"
+      : r?.status === "SUCCESS"
+        ? r.added > 0
+          ? "All scheduled checks completed."
+          : "No new hackathons found during completed checks."
+        : r?.status === "PARTIAL_SUCCESS"
+          ? "Refresh partially completed. Some sources are unavailable."
+          : r?.status === "DEFERRED"
+            ? "Some checks are pending and will retry when eligible."
+            : r?.status === "FAILED"
+              ? "Showing previously verified listings."
+              : !r?.verified
+                ? "Using saved listings"
+                : "Verified events update automatically";
   return (
     <>
       <div className="pad discoverPanel">
         <div className="syncHero">
           <BadgeCheck />
           <div>
-            <b>
-              {syncing
-                ? "Checking official sources…"
-                : error || !r?.verified
-                  ? "Using saved listings"
-                  : "Verified events update automatically"}
-            </b>
+            <b>{statusHeadline}</b>
             <small>Last successful check · {stamp(r?.success || "")}</small>
+            {r?.lastSuccessfulDiscoveryAt && (
+              <small style={{ display: "block" }}>
+                Last successful discovery · {stamp(r.lastSuccessfulDiscoveryAt)}
+              </small>
+            )}
           </div>
         </div>
         {error && <p role="alert">{error}</p>}
@@ -134,6 +161,7 @@ export function Discover({
                 [r.added, "New"],
                 [r.review, "Held back"],
                 [r.unavailable, "Unavailable"],
+                [r.deferred || 0, "Deferred"],
               ].map(([n, v]) => (
                 <div key={v}>
                   <strong>{n}</strong>
@@ -145,12 +173,43 @@ export function Discover({
               Latest attempt · {stamp(r.attempt)}.{" "}
               {r.discovery
                 ? "Devpost discovery reached page " + r.page + "."
-                : "Devpost discovery unavailable."}
+                : "Devpost discovery unavailable."}{" "}
+              Next eligible automatic check (on visible visit) ·{" "}
+              {fmtEpoch(r.nextEligibleAt)}.
             </small>
+            {r.sources && Object.keys(r.sources).length > 0 && (
+              <div
+                className="row"
+                style={{ flexWrap: "wrap", gap: 6, marginTop: 6 }}
+              >
+                {Object.values(r.sources).map((s) => (
+                  <span
+                    key={s.sourceId}
+                    className={
+                      "tag " + (s.failedCount > 0 ? "t1" : "t0")
+                    }
+                    title={`Attempted ${s.attemptedCount}, succeeded ${s.successfulCount}, failed ${s.failedCount}, deferred ${s.deferredCount}`}
+                  >
+                    {s.sourceId}:{" "}
+                    {s.failedCount > 0
+                      ? `${s.failedCount} failed`
+                      : s.deferredCount > 0
+                        ? `${s.deferredCount} deferred`
+                        : "ok"}
+                  </span>
+                ))}
+              </div>
+            )}
             {!!r.failures?.["HTTP 403"] && (
               <small>
                 {r.failures["HTTP 403"]} page requests were refused by the
                 source. Unconfirmed changes were skipped.
+              </small>
+            )}
+            {!!r.failures?.["HTTP 429"] && (
+              <small>
+                {r.failures["HTTP 429"]} requests were rate-limited (HTTP 429).
+                Provider cooldown is respected automatically.
               </small>
             )}
           </>

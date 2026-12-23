@@ -572,6 +572,8 @@ test("A second account reads the shared fresh cache. Manual bypass respects cool
     const state = JSON.parse(row.payload);
     state.report.successMs = state.report.attemptMs = Date.now() - age;
     state.report.success = state.report.attempt;
+    state.report.status = "SUCCESS";
+    delete state.report.nextEligibleAt;
     await db.query(
       "UPDATE hackradar.boards SET payload=$1 WHERE id='public-feed-v3'",
       [JSON.stringify(state)],
@@ -637,14 +639,17 @@ test("Verified scan starts a 12-hour window. Reopening reads cached events witho
       ).json();
     const firstRun = await post();
     assert.equal(firstRun.report.verified, 1);
-    assert.equal(firstRun.report.successMs, base);
+    // Phase 02B.1: 1 verified listing while remaining starter requests return HTTP 503
+    // is PARTIAL_SUCCESS, so global 12-hour successMs must NOT be set; retry uses backoff (5 min).
+    assert.equal(firstRun.report.status, "PARTIAL_SUCCESS");
+    assert.equal(firstRun.report.successMs, undefined);
     assert.equal(firstRun.events[0].deadline, "");
     assert.equal(firstRun.events[0].submissionTime, "03:30");
     const previous = calls;
-    Date.now = () => base + 43199999;
+    Date.now = () => base + 299999;
     assert.equal((await post()).result, "cached");
     assert.equal(calls, previous);
-    Date.now = () => base + 43200000;
+    Date.now = () => base + 300000;
     assert.equal((await post()).result, "checked");
     assert.ok(calls > previous);
   } finally {

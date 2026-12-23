@@ -671,12 +671,20 @@ export default function App() {
         setToast(
           data.result === "cooldown"
             ? "Recently checked. Try again in a minute."
-            : data.report.verified
-              ? data.report.verified +
-                " listings checked · " +
-                data.report.added +
-                " new"
-              : "No fresh checks. Showing saved data.",
+            : data.result === "deferred"
+              ? "Some checks are pending and will retry when eligible."
+              : data.report.status === "SUCCESS"
+                ? data.report.added > 0
+                  ? `${data.report.verified} listings checked · ${data.report.added} new`
+                  : "No new hackathons found during completed checks."
+                : data.report.status === "PARTIAL_SUCCESS"
+                  ? "Refresh partially completed. Some sources are unavailable."
+                  : data.report.verified
+                    ? data.report.verified +
+                      " listings checked · " +
+                      data.report.added +
+                      " new"
+                    : "Showing previously verified listings.",
         );
     } catch {
       setSyncError("Could not refresh sources. Showing saved data.");
