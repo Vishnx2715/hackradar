@@ -211,6 +211,15 @@ export async function GET(req: Request) {
         ? ["shared_events", "team_directory", "hub_collaboration_records"]
         : []),
     ],
+    restorable: [
+      "profile",
+      "bookmarks_notes_categories",
+      "projects_and_tasks",
+      ...(requestedScope === "admin"
+        ? ["team_directory", "authorized_chats", "hub_collaboration_records"]
+        : []),
+    ],
+    exportOnly: requestedScope === "personal" ? ["authorized_chats"] : ["shared_events"],
     excluded: EXCLUDED_FIELDS,
     board: exportedBoard,
     ...(exportedHub ? { hub: exportedHub } : {}),

@@ -182,7 +182,12 @@ test("Persistent /api/intelligence: approveMerge, reverseMerge, confirmDistinct 
     ).status,
     200,
   );
-  const finalState = await (await req("/api/intelligence", userCookie)).json();
+  // Ordinary users do not receive internal reviewer queue / blockedPairs
+  const userState = await (await req("/api/intelligence", userCookie)).json();
+  assert.deepEqual(userState.blockedPairs, []);
+  assert.deepEqual(userState.duplicateQueue, []);
+  // Admin sees persisted distinct decision
+  const finalState = await (await req("/api/intelligence", adminCookie)).json();
   assert.ok(finalState.blockedPairs.includes("ev-alpha::ev-gamma"));
 });
 

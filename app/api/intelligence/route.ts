@@ -31,18 +31,26 @@ const actionSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
+import { getAccessContext, canManagePlatform } from "../../permissions.js";
+
 const reply = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
 export async function GET(req: Request) {
-  if (!(await getSessionUser(req))) return unauthorizedResponse();
+  const user = await getSessionUser(req);
+  if (!user) return unauthorizedResponse();
+  const ctx = await getAccessContext(user.id);
+  const canSeeInternal = canManagePlatform(ctx) || ctx.isReviewer;
   const { revision, cache } = await readCache();
+  const merges = (cache.merges || []).map((m) =>
+    canSeeInternal ? m : { ...m, reviewer: undefined },
+  );
   return reply({
     revision,
     aliases: cache.aliases || {},
-    merges: cache.merges || [],
-    duplicateQueue: cache.duplicateQueue || [],
-    blockedPairs: cache.blockedPairs || [],
+    merges,
+    duplicateQueue: canSeeInternal ? cache.duplicateQueue || [] : [],
+    blockedPairs: canSeeInternal ? cache.blockedPairs || [] : [],
     changes: cache.changes || [],
   });
 }

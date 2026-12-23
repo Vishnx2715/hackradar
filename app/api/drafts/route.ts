@@ -76,7 +76,13 @@ export async function GET(req: Request) {
   const user = await getSessionUser(req);
   if (!user) return unauthorizedResponse();
   const { drafts } = await readDrafts(user.id);
-  return reply({ drafts });
+  const cutoff = Date.now() - DRAFT_RETENTION_MS;
+  const active: DraftStore = {};
+  for (const [k, v] of Object.entries(drafts)) {
+    const ts = Date.parse(v.updatedAt);
+    if (!Number.isFinite(ts) || ts >= cutoff) active[k] = v;
+  }
+  return reply({ drafts: active });
 }
 
 export async function PUT(req: Request) {
