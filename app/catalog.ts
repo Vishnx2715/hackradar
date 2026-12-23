@@ -353,6 +353,44 @@ export const starters = [...initial.events, ...additions].map((e) => ({
   ...e,
   checked: "2026-12-18",
 }));
+export function initialCatalog(): Board {
+  return upgrade(structuredClone(initial));
+}
+
+// Safely repair legacy incomplete workspaces (such as 6-event snapshots)
+// by adding missing eligible starters while NEVER resurrecting muted/removed events
+// or overwriting existing edits/personal fields.
+export function repairCatalog(
+  board: Board,
+  muted: string[] = board.muted,
+): Board {
+  // board.muted normally stores already-canonicalized strings (no scheme),
+  // so normalize full URLs with canonical() and keep schemeless entries as-is.
+  const mutedSet = new Set(
+    muted
+      .map((m) => (m.includes("://") ? canonical(m) : m.trim().toLowerCase()))
+      .filter(Boolean),
+  );
+  const events = board.events.slice();
+  const authoritative = initialCatalog().events;
+  let changed = false;
+  for (const starter of authoritative) {
+    const link = canonical(starter.link);
+    if (link && mutedSet.has(link)) continue;
+    const exists = events.some(
+      (e) =>
+        e.id === starter.id ||
+        (e.link && link && canonical(e.link) === link) ||
+        duplicate(events, starter),
+    );
+    if (!exists) {
+      events.push({ ...starter });
+      changed = true;
+    }
+  }
+  return changed ? { ...board, events, catalog: 3 } : board;
+}
+
 export function mergeFeed(board: Board, incoming: Hack[]): Board {
   const events = board.events.slice();
   for (const e of incoming) {

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { jsonInput, problem } from "../../security.js";
 import { getSessionUser, unauthorizedResponse } from "../../auth.js";
 import {
@@ -7,7 +8,12 @@ import {
   getAccessContext,
 } from "../../permissions.js";
 import { readCache } from "../../sync.js";
-import { upgrade, mergeFeed } from "../../catalog.js";
+import {
+  initialCatalog,
+  mergeFeed,
+  repairCatalog,
+  upgrade,
+} from "../../catalog.js";
 import { getDb } from "../../../db/index.js";
 import { boards } from "../../../db/schema.js";
 import { and, eq } from "drizzle-orm";
@@ -20,6 +26,23 @@ type SharedWorkspace = {
   members: Board["members"];
   muted: Board["muted"];
 };
+
+const patchMetaSchema = z
+  .object({
+    owner: z.string().min(1).max(140),
+    eventId: z.string().trim().min(1).max(140),
+    saved: z.boolean().optional(),
+    category: z.string().max(1000).optional(),
+    notes: z.string().max(20000).optional(),
+  })
+  .strict()
+  .refine(
+    (d) =>
+      d.saved !== undefined ||
+      d.category !== undefined ||
+      d.notes !== undefined,
+    "Provide at least one personal field to update.",
+  );
 
 async function readShared(): Promise<{
   revision: number;
@@ -43,7 +66,12 @@ async function readShared(): Promise<{
 async function writeShared(data: SharedWorkspace): Promise<boolean> {
   const db = getDb();
   const payload = JSON.stringify({
-    events: data.events.map((e) => ({ ...e, saved: false, notes: "" })),
+    events: data.events.map((e) => ({
+      ...e,
+      saved: false,
+      category: "",
+      notes: "",
+    })),
     members: data.members,
     muted: data.muted,
   });
@@ -73,27 +101,71 @@ async function writeShared(data: SharedWorkspace): Promise<boolean> {
   return false;
 }
 
+// Merge shared catalog + team directory while preserving personal fields
+// (saved, category, notes) from both board.events and board.personalMeta.
 function applyShared(
   board: Board,
   shared: SharedWorkspace | null,
   includeTeamMembers: boolean,
 ): Board {
-  if (!shared) {
-    return includeTeamMembers ? board : { ...board, members: [] };
+  const personal = new Map<
+    string,
+    { saved: boolean; category: string; notes: string }
+  >();
+  for (const e of board.events) {
+    personal.set(e.id, {
+      saved: e.saved,
+      category: e.category || "",
+      notes: e.notes || "",
+    });
   }
-  const personal = new Map(
-    board.events.map((e) => [e.id, { saved: e.saved, notes: e.notes }]),
+  if (board.personalMeta) {
+    for (const [eid, meta] of Object.entries(board.personalMeta)) {
+      const prev = personal.get(eid) || {
+        saved: false,
+        category: "",
+        notes: "",
+      };
+      personal.set(eid, {
+        saved: meta.saved ?? prev.saved,
+        category: meta.category ?? prev.category,
+        notes: meta.notes ?? prev.notes,
+      });
+    }
+  }
+
+  const baseEvents = shared
+    ? shared.events.map((e) => {
+        const own = personal.get(e.id);
+        return own
+          ? { ...e, saved: own.saved, category: own.category, notes: own.notes }
+          : { ...e, saved: false, category: "", notes: "" };
+      })
+    : board.events.map((e) => {
+        const own = personal.get(e.id);
+        return own
+          ? { ...e, saved: own.saved, category: own.category, notes: own.notes }
+          : e;
+      });
+
+  const muted = shared ? [...shared.muted] : [...board.muted];
+  // Repair legacy incomplete workspaces (e.g. 6-event snapshots) without resurrecting muted items.
+  const repaired = repairCatalog(
+    {
+      ...board,
+      events: baseEvents,
+      members: shared
+        ? includeTeamMembers
+          ? shared.members.map((m) => ({ ...m }))
+          : []
+        : includeTeamMembers
+          ? board.members
+          : [],
+      muted,
+    },
+    muted,
   );
-  return {
-    ...board,
-    events: shared.events.map((e) => {
-      const own = personal.get(e.id);
-      return own ? { ...e, saved: own.saved, notes: own.notes } : { ...e };
-    }),
-    // Only authorized active team members receive the shared team directory.
-    members: includeTeamMembers ? shared.members.map((m) => ({ ...m })) : [],
-    muted: [...shared.muted],
-  };
+  return repaired;
 }
 
 const stable = (value: unknown): string => {
@@ -127,14 +199,12 @@ export async function GET(req: Request) {
     getAccessContext(user.id),
   ]);
   const { name, role, college, email, team } = user;
-  const raw = upgrade(
-    row
-      ? JSON.parse(row.payload)
-      : {
-          ...initial,
-          profile: { ...initial.profile, name, role, college, email, team },
-        },
-  );
+  const raw = row
+    ? upgrade(JSON.parse(row.payload))
+    : {
+        ...initialCatalog(),
+        profile: { ...initial.profile, name, role, college, email, team },
+      };
   const canSeeTeam = canAccessTeamData(ctx);
   const base = applyShared(raw, sharedRes.data, canSeeTeam);
   return reply({
@@ -148,6 +218,113 @@ export async function GET(req: Request) {
     board: mergeFeed(base, cache.events),
     report: cache.report,
   });
+}
+
+// Narrowly scoped personal event metadata mutation (bookmarks, categories, notes).
+// Never depends on shared-workspace-v1 members or concurrent unrelated updates,
+// eliminating false 403 failures when saving bookmarks or personal categories.
+export async function PATCH(req: Request) {
+  const user = await getSessionUser(req);
+  if (!user) return unauthorizedResponse();
+  const input = await jsonInput(req, 32000);
+  if (input instanceof Response) return input;
+  const parsed = patchMetaSchema.safeParse(input);
+  if (!parsed.success) {
+    return reply(
+      { error: parsed.error.issues[0]?.message || "Invalid update." },
+      400,
+    );
+  }
+  if (parsed.data.owner !== user.id) {
+    return problem(409, "Account changed. Reload before saving.");
+  }
+
+  const db = getDb();
+  const key = "user:" + user.id;
+  const [{ cache }, sharedRes] = await Promise.all([
+    readCache(),
+    readShared(),
+  ]);
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const [row] = await db.select().from(boards).where(eq(boards.id, key));
+    const current: Board = row
+      ? upgrade(JSON.parse(row.payload))
+      : {
+          ...initialCatalog(),
+          profile: {
+            ...initial.profile,
+            name: user.name,
+            role: user.role,
+            college: user.college,
+            email: user.email,
+            team: user.team,
+          },
+        };
+    const knownIds = new Set<string>([
+      ...initialCatalog().events.map((e) => e.id),
+      ...(sharedRes.data?.events || []).map((e) => e.id),
+      ...cache.events.map((e) => e.id),
+      ...current.events.map((e) => e.id),
+      ...current.projects.map((p) => p.eventId),
+    ]);
+    if (!knownIds.has(parsed.data.eventId)) {
+      return problem(404, "Event not found.");
+    }
+
+    const existingEvent = current.events.find(
+      (e) => e.id === parsed.data.eventId,
+    );
+    const prevMeta = current.personalMeta?.[parsed.data.eventId] || {};
+    const nextEntry = {
+      saved:
+        parsed.data.saved ?? prevMeta.saved ?? existingEvent?.saved ?? false,
+      category:
+        parsed.data.category ??
+        prevMeta.category ??
+        existingEvent?.category ??
+        "",
+      notes:
+        parsed.data.notes ?? prevMeta.notes ?? existingEvent?.notes ?? "",
+    };
+
+    const nextBoard: Board = {
+      ...current,
+      events: existingEvent
+        ? current.events.map((e) =>
+            e.id === parsed.data.eventId ? { ...e, ...nextEntry } : e,
+          )
+        : current.events,
+      personalMeta: {
+        ...(current.personalMeta || {}),
+        [parsed.data.eventId]: nextEntry,
+      },
+    };
+    const payload = JSON.stringify(nextBoard);
+    if (new TextEncoder().encode(payload).length > 1400000) {
+      return problem(413, "Workspace too large.");
+    }
+    const nextRevision = (row?.revision || 0) + 1;
+    const saved = !row
+      ? await db
+          .insert(boards)
+          .values({ id: key, revision: 1, payload })
+          .onConflictDoNothing()
+          .returning({ r: boards.revision })
+      : await db
+          .update(boards)
+          .set({ revision: nextRevision, payload })
+          .where(and(eq(boards.id, key), eq(boards.revision, row.revision)))
+          .returning({ r: boards.revision });
+    if (saved.length > 0) {
+      return reply({
+        revision: saved[0].r,
+        eventId: parsed.data.eventId,
+        ...nextEntry,
+      });
+    }
+  }
+  return problem(409, "Workspace busy. Please retry.");
 }
 
 export async function PUT(req: Request) {
@@ -204,10 +381,24 @@ export async function PUT(req: Request) {
     readCache(),
     readShared(),
   ]);
+
+  // Check revision mismatch BEFORE shared-field permission checks so stale tabs
+  // always receive HTTP 409 Conflict instead of a misleading HTTP 403.
+  const currentRevision = existingRow?.revision || 0;
+  if (revision !== currentRevision) {
+    return reply(
+      {
+        error:
+          "A newer version exists. Reload before saving. Copy unsaved edits first.",
+      },
+      409,
+    );
+  }
+
   const baseline = schema.parse(
     mergeFeed(
       applyShared(
-        upgrade(existingRow ? JSON.parse(existingRow.payload) : initial),
+        existingRow ? upgrade(JSON.parse(existingRow.payload)) : initialCatalog(),
         sharedRes.data,
         canSeeTeam,
       ),
@@ -216,7 +407,7 @@ export async function PUT(req: Request) {
   );
 
   const stripPersonal = (ev: (typeof events)[number]) => {
-    const { saved: _s, notes: _n, ...rest } = ev;
+    const { saved: _s, category: _c, notes: _n, ...rest } = ev;
     return rest;
   };
   const sameEvents =
@@ -243,10 +434,24 @@ export async function PUT(req: Request) {
     );
   }
 
+  // Sync personalMeta so personal bookmarks/categories/notes survive future shared merges.
+  const mergedMeta = { ...(result.data.personalMeta || {}) };
+  for (const ev of events) {
+    if (ev.saved || ev.category || ev.notes) {
+      mergedMeta[ev.id] = {
+        saved: ev.saved,
+        category: ev.category || "",
+        notes: ev.notes || "",
+      };
+    }
+  }
+
   // Keep shared members isolated out of personal rows for non-team members.
-  const storedPayload = canSeeTeam
-    ? result.data
-    : { ...result.data, members: [] };
+  const storedPayload: Board = {
+    ...result.data,
+    members: canSeeTeam ? result.data.members : [],
+    personalMeta: Object.keys(mergedMeta).length > 0 ? mergedMeta : undefined,
+  };
   const next = {
     revision: revision + 1,
     payload: JSON.stringify(storedPayload),

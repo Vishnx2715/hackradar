@@ -97,6 +97,11 @@ const project = z.object({
   members: z.array(member),
   tasks: z.array(task),
 });
+const personalMetaEntry = z.object({
+  saved: z.boolean().optional(),
+  category: s.optional(),
+  notes: long.optional(),
+});
 export const schema = z.object({
   events: z.array(event),
   catalog: z.number().optional(),
@@ -121,6 +126,7 @@ export const schema = z.object({
     })
     .prefault({}),
   muted: z.array(z.string().max(2048)).default([]),
+  personalMeta: z.record(name, personalMetaEntry).optional(),
   projects: z.array(project),
   members: z.array(member),
 });

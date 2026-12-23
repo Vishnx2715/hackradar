@@ -1,0 +1,328 @@
+import { z } from "zod";
+import { and, eq, like } from "drizzle-orm";
+import pkg from "../../../package.json" with { type: "json" };
+import { getDb } from "../../../db/index.js";
+import { boards } from "../../../db/schema.js";
+import { getSessionUser, unauthorizedResponse } from "../../auth.js";
+import { jsonInput, problem } from "../../security.js";
+import {
+  canAccessEventChat,
+  canAccessTeamData,
+  canManagePlatform,
+  getAccessContext,
+} from "../../permissions.js";
+import { initial, schema } from "../../data.js";
+import type { Board } from "../../data.js";
+import { initialCatalog, upgrade } from "../../catalog.js";
+
+const APP_VERSION = pkg.version;
+const EXCLUDED_FIELDS = [
+  "password_hashes",
+  "sessions",
+  "authentication_tokens",
+  "database_credentials",
+  "invitation_secrets",
+  "role_grants",
+  "environment_variables",
+];
+
+const backupV2Schema = z.object({
+  format: z.literal("hackradar-backup"),
+  version: z.literal(2),
+  appVersion: z.string().max(40).optional(),
+  exportedAt: z.string().max(60).optional(),
+  scope: z.enum(["personal", "admin"]),
+  board: schema,
+  hub: z.record(z.string(), z.unknown()).optional(),
+  chats: z.record(z.string(), z.array(z.unknown())).optional(),
+});
+
+const restoreReqSchema = z
+  .object({
+    mode: z.enum(["preview", "apply"]),
+    strategy: z.enum(["merge", "replace"]).optional().default("merge"),
+    confirm: z.boolean().optional().default(false),
+    backup: z.unknown(),
+  })
+  .strict();
+
+const reply = (data: unknown, status = 200) =>
+  Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
+
+function stripChatEmails(messages: unknown[]) {
+  return messages.map((raw) => {
+    if (!raw || typeof raw !== "object") return raw;
+    const { email: _e, ...rest } = raw as Record<string, unknown>;
+    return rest;
+  });
+}
+
+function parseIncomingBackup(raw: unknown): {
+  version: 1 | 2;
+  scope: "personal" | "admin";
+  board: Board;
+  hub?: Record<string, unknown>;
+  chats?: Record<string, unknown[]>;
+} {
+  if (
+    raw &&
+    typeof raw === "object" &&
+    (raw as Record<string, unknown>).format === "hackradar-backup"
+  ) {
+    const v2 = backupV2Schema.safeParse(raw);
+    if (!v2.success) {
+      throw new Error("Unsupported or invalid v2 backup format.");
+    }
+    return {
+      version: 2,
+      scope: v2.data.scope,
+      board: upgrade(v2.data.board),
+      hub: v2.data.hub,
+      chats: v2.data.chats,
+    };
+  }
+  // Backward compatibility: legacy v1 raw Board export.
+  const v1 = schema.safeParse(raw);
+  if (!v1.success) {
+    throw new Error("Invalid backup JSON or unsupported format version.");
+  }
+  return { version: 1, scope: "personal", board: upgrade(v1.data) };
+}
+
+function diffBoards(current: Board, incoming: Board) {
+  const curEvents = new Set(current.events.map((e) => e.id));
+  const curProjects = new Set(current.projects.map((p) => p.eventId));
+  const addEvents = incoming.events.filter((e) => !curEvents.has(e.id)).length;
+  const updateEvents = incoming.events.filter((e) => curEvents.has(e.id)).length;
+  const addProjects = incoming.projects.filter(
+    (p) => !curProjects.has(p.eventId),
+  ).length;
+  const updateProjects = incoming.projects.filter((p) =>
+    curProjects.has(p.eventId),
+  ).length;
+  const conflicts: string[] = [];
+  for (const p of incoming.projects) {
+    const existing = current.projects.find((x) => x.eventId === p.eventId);
+    if (existing && JSON.stringify(existing) !== JSON.stringify(p)) {
+      conflicts.push(`project:${p.eventId}`);
+    }
+  }
+  return {
+    add: { events: addEvents, projects: addProjects },
+    update: { events: updateEvents, projects: updateProjects },
+    skip: {
+      events: incoming.events.length - addEvents - updateEvents,
+    },
+    conflicts,
+  };
+}
+
+export async function GET(req: Request) {
+  const user = await getSessionUser(req);
+  if (!user) return unauthorizedResponse();
+  const ctx = await getAccessContext(user.id);
+  const admin = canManagePlatform(ctx);
+  const isTeam = canAccessTeamData(ctx);
+  const requestedScope =
+    new URL(req.url).searchParams.get("scope") || "personal";
+  if (!["personal", "admin"].includes(requestedScope)) {
+    return problem(400, "Invalid backup scope.");
+  }
+  if (requestedScope === "admin" && !admin) {
+    return problem(403, "Administrator access required for team/admin backup.");
+  }
+
+  const db = getDb();
+  const [[userRow], [sharedRow], [hubRow], chatRows] = await Promise.all([
+    db.select().from(boards).where(eq(boards.id, "user:" + user.id)),
+    db.select().from(boards).where(eq(boards.id, "shared-workspace-v1")),
+    db.select().from(boards).where(eq(boards.id, "hub-v1")),
+    db.select().from(boards).where(like(boards.id, "chat:%")),
+  ]);
+
+  const personalBoard = userRow
+    ? upgrade(JSON.parse(userRow.payload))
+    : {
+        ...initialCatalog(),
+        profile: {
+          ...initial.profile,
+          name: user.name,
+          role: user.role,
+          college: user.college,
+          email: user.email,
+          team: user.team,
+        },
+      };
+
+  const exportedBoard: Board =
+    requestedScope === "admin" && sharedRow
+      ? {
+          ...personalBoard,
+          events: (JSON.parse(sharedRow.payload) as Board).events,
+          members: (JSON.parse(sharedRow.payload) as Board).members,
+          muted: (JSON.parse(sharedRow.payload) as Board).muted,
+        }
+      : { ...personalBoard, members: isTeam ? personalBoard.members : [] };
+
+  const chats: Record<string, unknown[]> = {};
+  for (const row of chatRows) {
+    const channel = row.id.slice("chat:".length);
+    const allowed =
+      requestedScope === "admin" ||
+      (channel === "team" && isTeam) ||
+      (channel.startsWith("event:") &&
+        canAccessEventChat(ctx, channel.slice("event:".length)));
+    if (!allowed) continue;
+    try {
+      const parsed = JSON.parse(row.payload) as { messages?: unknown[] };
+      chats[channel] = Array.isArray(parsed.messages)
+        ? stripChatEmails(parsed.messages)
+        : [];
+    } catch {
+      chats[channel] = [];
+    }
+  }
+
+  const exportedHub =
+    requestedScope === "admin" && hubRow
+      ? (JSON.parse(hubRow.payload) as Record<string, unknown>)
+      : undefined;
+
+  return reply({
+    format: "hackradar-backup",
+    version: 2,
+    appVersion: APP_VERSION,
+    exportedAt: new Date().toISOString(),
+    scope: requestedScope,
+    counts: {
+      events: exportedBoard.events.length,
+      projects: exportedBoard.projects.length,
+      members: exportedBoard.members.length,
+      chatChannels: Object.keys(chats).length,
+      chatMessages: Object.values(chats).reduce((s, a) => s + a.length, 0),
+    },
+    included: [
+      "profile",
+      "bookmarks_notes_categories",
+      "projects_and_tasks",
+      "authorized_chats",
+      ...(requestedScope === "admin"
+        ? ["shared_events", "team_directory", "hub_collaboration_records"]
+        : []),
+    ],
+    excluded: EXCLUDED_FIELDS,
+    board: exportedBoard,
+    ...(exportedHub ? { hub: exportedHub } : {}),
+    chats,
+  });
+}
+
+export async function POST(req: Request) {
+  const user = await getSessionUser(req);
+  if (!user) return unauthorizedResponse();
+  const body = await jsonInput(req, 1_400_000);
+  if (body instanceof Response) return body;
+  const parsedReq = restoreReqSchema.safeParse(body);
+  if (!parsedReq.success) {
+    return reply(
+      { error: parsedReq.error.issues[0]?.message || "Invalid restore request." },
+      400,
+    );
+  }
+
+  let parsedBackup: ReturnType<typeof parseIncomingBackup>;
+  try {
+    parsedBackup = parseIncomingBackup(parsedReq.data.backup);
+  } catch (e) {
+    return problem(400, e instanceof Error ? e.message : "Invalid backup.");
+  }
+
+  const ctx = await getAccessContext(user.id);
+  const admin = canManagePlatform(ctx);
+  if (parsedBackup.scope === "admin" && !admin) {
+    return problem(403, "Administrator access required to restore admin backup.");
+  }
+
+  const db = getDb();
+  const key = "user:" + user.id;
+  const [existingRow] = await db.select().from(boards).where(eq(boards.id, key));
+  const currentBoard = existingRow
+    ? upgrade(JSON.parse(existingRow.payload))
+    : initialCatalog();
+  const diff = diffBoards(currentBoard, parsedBackup.board);
+
+  if (parsedReq.data.mode === "preview") {
+    return reply({
+      mode: "preview",
+      version: parsedBackup.version,
+      scope: parsedBackup.scope,
+      diff,
+      invalid: [],
+    });
+  }
+
+  if (parsedReq.data.strategy === "replace" && !parsedReq.data.confirm) {
+    return problem(400, "Explicit confirmation required before replacing data.");
+  }
+
+  // Merge safely preserves existing unrelated records; replace overwrites only caller's personal scope.
+  const nextPersonalBoard: Board =
+    parsedReq.data.strategy === "replace"
+      ? {
+          ...parsedBackup.board,
+          members: admin ? parsedBackup.board.members : [],
+        }
+      : {
+          ...currentBoard,
+          profile: {
+            ...currentBoard.profile,
+            ...Object.fromEntries(
+              Object.entries(parsedBackup.board.profile).filter(([, v]) => v),
+            ),
+          },
+          personalMeta: {
+            ...(currentBoard.personalMeta || {}),
+            ...(parsedBackup.board.personalMeta || {}),
+          },
+          projects: [
+            ...currentBoard.projects.filter(
+              (p) =>
+                !parsedBackup.board.projects.some(
+                  (np) => np.eventId === p.eventId,
+                ),
+            ),
+            ...parsedBackup.board.projects,
+          ],
+          members: admin ? parsedBackup.board.members : currentBoard.members,
+        };
+
+  const payload = JSON.stringify(nextPersonalBoard);
+  if (new TextEncoder().encode(payload).length > 1_400_000) {
+    return problem(413, "Restored workspace exceeds 1.4 MB limit.");
+  }
+
+  const nextRev = (existingRow?.revision || 0) + 1;
+  const saved = !existingRow
+    ? await db
+        .insert(boards)
+        .values({ id: key, revision: 1, payload })
+        .onConflictDoNothing()
+        .returning({ r: boards.revision })
+    : await db
+        .update(boards)
+        .set({ revision: nextRev, payload })
+        .where(
+          and(eq(boards.id, key), eq(boards.revision, existingRow.revision)),
+        )
+        .returning({ r: boards.revision });
+  if (!saved.length) {
+    return problem(409, "Workspace changed during restore. Please retry.");
+  }
+
+  return reply({
+    mode: "apply",
+    strategy: parsedReq.data.strategy,
+    revision: saved[0].r,
+    diff,
+  });
+}

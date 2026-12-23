@@ -9,7 +9,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test tests/tracker.test.mjs tests/catalog.test.ts tests/feeds.test.ts tests/security.test.mjs",
+    "test": "node --import tsx --test tests/tracker.test.mjs tests/catalog.test.ts tests/feeds.test.ts tests/security.test.mjs tests/phase02a.test.mjs",
     "check": "npm run typecheck && npm run build && npm test",
     "dev": "npm run build && npm start",
     "start": "node scripts/local-invite.mjs && node --env-file=.env.local --import tsx scripts/local.mjs",

@@ -4,6 +4,7 @@ export function endpoint(
   actions: Record<string, Handler>,
   manual = false,
   allowChannelQuery = false,
+  allowScopeQuery = false,
 ) {
   return {
     async fetch(request: Request) {
@@ -24,7 +25,11 @@ export function endpoint(
           (allowChannelQuery &&
             request.method === "GET" &&
             url.searchParams.size === 1 &&
-            url.searchParams.has("channel"));
+            url.searchParams.has("channel")) ||
+          (allowScopeQuery &&
+            request.method === "GET" &&
+            url.searchParams.size === 1 &&
+            url.searchParams.has("scope"));
         if (!validQuery) return problem(400, "Unexpected query.");
         return await actions[request.method](request);
       } catch (err) {

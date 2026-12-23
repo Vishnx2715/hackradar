@@ -595,7 +595,8 @@ export default function App() {
     document.documentElement.dataset.theme = next ? "dark" : "light";
   }
   const lock = useRef(false),
-    recent = useRef<Hack[]>([]);
+    recent = useRef<Hack[]>([]),
+    metaSeq = useRef<Map<string, number>>(new Map());
   const events = records.filter(
     (e) =>
       confirmed(e) &&
@@ -911,32 +912,91 @@ export default function App() {
     setId(eventId);
     setEditing(true);
   }
-  function toggle(e: Hack) {
-    save(
-      {
-        ...board,
-        events: records.map((x) => (x === e ? { ...e, saved: !e.saved } : x)),
-      },
-      e.saved ? "Removed from saved" : "Event saved",
-    );
+  async function toggle(e: Hack) {
+    const nextSaved = !e.saved;
+    const seq = (metaSeq.current.get(e.id) || 0) + 1;
+    metaSeq.current.set(e.id, seq);
+    setError("");
+    // Optimistic update for responsive UI.
+    setBoard((prev) => ({
+      ...prev,
+      events: prev.events.map((x) =>
+        x.id === e.id ? { ...x, saved: nextSaved } : x,
+      ),
+    }));
+    try {
+      const res = await fetch("/api/board", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          owner: owner.current,
+          eventId: e.id,
+          saved: nextSaved,
+        }),
+      });
+      if (res.status === 401) {
+        window.location.replace("/login");
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        revision?: number;
+        saved?: boolean;
+        error?: string;
+      };
+      // Ignore delayed responses superseded by a newer toggle on the same event.
+      if (metaSeq.current.get(e.id) !== seq) return;
+      if (!res.ok) {
+        setBoard((prev) => ({
+          ...prev,
+          events: prev.events.map((x) =>
+            x.id === e.id ? { ...x, saved: !nextSaved } : x,
+          ),
+        }));
+        setError(data.error || "Could not update bookmark. Please retry.");
+        return;
+      }
+      if (typeof data.revision === "number") rev.current = data.revision;
+      setToast(nextSaved ? "Event saved" : "Removed from saved");
+    } catch {
+      if (metaSeq.current.get(e.id) !== seq) return;
+      setBoard((prev) => ({
+        ...prev,
+        events: prev.events.map((x) =>
+          x.id === e.id ? { ...x, saved: !nextSaved } : x,
+        ),
+      }));
+      setError("Network error. Bookmark was not saved.");
+    }
   }
-  function exportData() {
-    // Export only authorized workspace data (never credentials, sessions, permissions, or invite secrets).
-    const safeBoard = {
-      ...board,
-      members: isAdmin ? board.members : [],
-    };
-    const url = URL.createObjectURL(
-      new Blob([JSON.stringify(safeBoard, null, 2)], {
-        type: "application/json",
-      }),
-    );
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "HackRadar-" + now.slice(0, 10) + ".json";
-    a.click();
-    URL.revokeObjectURL(url);
+  async function exportData() {
     setMenu(false);
+    try {
+      const scope = isAdmin ? "admin" : "personal";
+      const res = await fetch("/api/backup?scope=" + scope, {
+        cache: "no-store",
+      });
+      if (res.status === 401) {
+        window.location.replace("/login");
+        return;
+      }
+      if (!res.ok) throw Error();
+      const backup = await res.json();
+      const url = URL.createObjectURL(
+        new Blob([JSON.stringify(backup, null, 2)], {
+          type: "application/json",
+        }),
+      );
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `HackRadar-${scope}-${now.slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setToast(
+        isAdmin ? "Admin backup exported (v2)" : "Personal backup exported (v2)",
+      );
+    } catch {
+      setError("Could not export backup. Please retry.");
+    }
   }
   const alert = error && (
     <div className="alert" role="alert">
