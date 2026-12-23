@@ -24,6 +24,8 @@ export default function LoginPage() {
   const [role, setRole] = useState("");
   const [college, setCollege] = useState("");
   const [team, setTeam] = useState("");
+  const [invite, setInvite] = useState("");
+  const [policy, setPolicy] = useState<"invite" | "open" | "disabled">("invite");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -34,6 +36,12 @@ export default function LoginPage() {
 
   useEffect(() => {
     let active = true;
+    fetch("/api/auth/policy", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { policy?: "invite" | "open" | "disabled" } | null) => {
+        if (active && data?.policy) setPolicy(data.policy);
+      })
+      .catch(() => {});
     fetch("/api/auth/me", { cache: "no-store" })
       .then((res) => {
         if (active && res.ok) {
@@ -70,8 +78,16 @@ export default function LoginPage() {
       return;
     }
     if (mode === "register") {
+      if (policy === "disabled") {
+        setError("New registrations are currently disabled.");
+        return;
+      }
       if (trimmedName.length < 2) {
         setError("Enter your full name.");
+        return;
+      }
+      if (policy === "invite" && !invite.trim()) {
+        setError("Enter your invitation code.");
         return;
       }
       if (password.length < 8) {
@@ -96,6 +112,7 @@ export default function LoginPage() {
         mode === "register"
           ? {
               name: trimmedName,
+              ...(policy === "invite" ? { invite: invite.trim() } : {}),
               email: trimmedEmail,
               role: role.trim(),
               college: college.trim(),
@@ -191,7 +208,11 @@ export default function LoginPage() {
             <p>
               {mode === "login"
                 ? "Access your private event tracker and projects."
-                : "Set up your personal HackRadar workspace."}
+                : policy === "invite"
+                  ? "Enter your invitation code to create your account."
+                  : policy === "disabled"
+                    ? "New registrations are currently disabled. Existing users can sign in."
+                    : "Set up your personal HackRadar workspace."}
             </p>
           </div>
 
@@ -203,22 +224,43 @@ export default function LoginPage() {
 
           <form className="authForm" onSubmit={handleSubmit} noValidate>
             {mode === "register" && (
-              <label className="authField">
-                <span>Full name</span>
-                <div className="authInput">
-                  <UserRound aria-hidden="true" />
-                  <input
-                    type="text"
-                    name="name"
-                    autoComplete="name"
-                    placeholder="Your full name"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    disabled={busy}
-                    required
-                  />
-                </div>
-              </label>
+              <>
+                <label className="authField">
+                  <span>Full name</span>
+                  <div className="authInput">
+                    <UserRound aria-hidden="true" />
+                    <input
+                      type="text"
+                      name="name"
+                      autoComplete="name"
+                      placeholder="Your full name"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      disabled={busy || policy === "disabled"}
+                      required
+                    />
+                  </div>
+                </label>
+                {policy === "invite" && (
+                  <label className="authField">
+                    <span>Invitation code</span>
+                    <div className="authInput">
+                      <ShieldCheck aria-hidden="true" />
+                      <input
+                        type="password"
+                        name="invite"
+                        autoComplete="off"
+                        maxLength={128}
+                        placeholder="Private invitation code"
+                        value={invite}
+                        onChange={(e) => setInvite(e.target.value)}
+                        disabled={busy}
+                        required
+                      />
+                    </div>
+                  </label>
+                )}
+              </>
             )}
 
             <label className="authField">

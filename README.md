@@ -8,8 +8,9 @@ This version runs a React dashboard on Vercel with seven Node.js functions and a
 
 Use a new Supabase project or back up an existing project first. In SQL Editor, run these files in order.
 
-1. `supabase/migrations/001_hackradar.sql` creates the private schema and tables. Running this migration again is safe.
-2. `supabase/runtime-role.sql` creates a dedicated backend login with limited rights. Run this file once. Save the returned database password privately. This account cannot grant reviewer access.
+1. `supabase/migrations/001_hackradar.sql` creates the private schema and base tables. Running this migration again is safe.
+2. `supabase/migrations/002_phase01b_rbac.sql` adds trusted DB-backed RBAC tables (`admins`, `team_memberships`, `project_memberships`). Safe to re-run; never deletes or promotes existing accounts.
+3. `supabase/runtime-role.sql` creates a dedicated backend login with limited rights. Run this file once. Save the returned database password privately. This account cannot grant admin or reviewer access.
 
 In **Connect → Transaction pooler**, copy the PostgreSQL URI. Keep the supplied host, project reference, port and database. Replace the username prefix `postgres` with `hackradar_app` and use the password from step 2. The result follows this format.
 
@@ -26,8 +27,9 @@ Extract this ZIP into a clean directory. Use the folder containing package.json 
 Add server-side environment variables before deploying.
 
 - `DATABASE_URL` holds the **transaction pooler** URI above.
-- `SIGNUP_INVITE` holds a long random invitation code. Missing code disables new accounts while existing logins continue. Anyone who knows the current code can register. Give it only to invited users, then rotate or remove it.
-- `SUPABASE_DB_CA` is optional. It supports a PEM certificate with line breaks or literal `\n`.
+- `REGISTRATION_POLICY` controls signup: `invite` (default), `open`, or `disabled`. Existing users can always sign in even when set to `disabled`.
+- `SIGNUP_INVITE` holds a long random invitation code (24–128 chars). Required when `REGISTRATION_POLICY=invite`. Missing or short code fails closed for new signups while existing logins continue. Never store or expose it in browser storage.
+- `SUPABASE_DB_CA` is optional. It supports a PEM certificate with line breaks or literal `\n` (the public Supabase Root 2021 CA is bundled in `db/supabase-ca.ts`).
 
 To generate your invitation code locally, run the following in a private terminal.
 
@@ -39,7 +41,7 @@ Use separate credentials and data for previews. Never expose these values using 
 
 ### 3. Launch and verify
 
-Open `/login` on your Vercel URL. Register with the invite and a password of 15–128 characters. Use an existing account instead if you completed the optional migration in MIGRATION.md. Check that saved changes survive reload, another account has a separate board and sign-out revokes access.
+Open `/login` on your Vercel URL. Register with the invitation code (when `REGISTRATION_POLICY=invite`) and a password of 8–128 characters containing at least one uppercase letter, one lowercase letter, and one number. Use an existing account instead if you completed the optional migration in MIGRATION.md. Check that saved changes survive reload, another account has a separate board and sign-out revokes access.
 
 Open **Feed activity → Sync now** to refresh early. After a failed check the dashboard may call this button **Check feed**. Confirm the latest attempt, verified count and last successful check. A 200 response alone does not mean providers were reachable. If the feed fails, check Vercel logs and try again after the cooldown.
 
@@ -65,18 +67,38 @@ npm start
 
 With no DATABASE_URL, the development server uses an embedded PostgreSQL database in .local/postgres. It creates .env.local if missing. Use its SIGNUP_INVITE value for local testing. Open http://127.0.0.1:3000/login. Use npm run dev after edits to rebuild. To use a staging Supabase database locally, fill in .env.local using .env.example as a template. The Vercel backend never falls back to local storage.
 
-## Reviewer access
+## Administrator, team & reviewer provisioning
 
-Role in the registration form describes a team responsibility. Only a database owner can grant catalog review privileges. Verify identity independently because signup does not verify email. In Supabase SQL Editor, use the confirmed account ID.
+Role in the registration form describes a team responsibility only — it **never** grants platform permissions. There are no hardcoded administrator emails, and signup never promotes the first user. Only the database owner can grant or revoke `admins`, `reviewers`, or initial `team_memberships`. Verify identity independently because signup does not verify email. In Supabase SQL Editor, replace `VERIFIED_ACCOUNT_UUID` with the confirmed UUID:
 
 ```sql
+-- 1. Confirm account ID
 SELECT id, email FROM hackradar.users WHERE email = 'trusted-person@example.org';
+
+-- 2. Grant Platform Administrator access (explicit owner action)
+INSERT INTO hackradar.admins(user_id, granted_at, granted_by)
+SELECT id, now()::text, 'db-owner' FROM hackradar.users WHERE id = 'VERIFIED_ACCOUNT_UUID'
+ON CONFLICT DO NOTHING;
+
+-- 3. Grant active Team Membership (owner or member)
+INSERT INTO hackradar.team_memberships(user_id, role, status, updated_at)
+SELECT id, 'owner', 'active', now()::text FROM hackradar.users WHERE id = 'VERIFIED_ACCOUNT_UUID'
+ON CONFLICT (user_id) DO UPDATE SET role = excluded.role, status = 'active', updated_at = excluded.updated_at;
+
+-- 4. Optional: grant Catalog Reviewer access separately from Admin
 INSERT INTO hackradar.reviewers(user_id)
 SELECT id FROM hackradar.users WHERE id = 'VERIFIED_ACCOUNT_UUID'
 ON CONFLICT DO NOTHING;
 ```
 
-To revoke access, delete only that ID from hackradar.reviewers. Reviewers use authenticated GET and POST requests at /api/review. Check official pages independently, submit one confirmed record at a time, and reload the queue on conflict. There is no public admin page. This private edition has no self-service password recovery or email verification.
+To revoke access, delete that ID from `hackradar.admins` / `hackradar.reviewers`, or set `status = 'removed'` in `hackradar.team_memberships` / `hackradar.project_memberships`. Reviewers use authenticated GET and POST requests at `/api/review`. Check official pages independently, submit one confirmed record at a time, and reload the queue on conflict. This private edition has no self-service password recovery or email verification.
+
+### Phase 01B Rollback
+Code changes can be reverted cleanly with `git revert`. If you need to roll back the additive schema migration, existing tables and data remain intact:
+
+```sql
+DROP TABLE IF EXISTS hackradar.project_memberships, hackradar.team_memberships, hackradar.admins;
+```
 
 ## Your workspace
 

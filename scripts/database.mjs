@@ -8,6 +8,9 @@ export async function localDb(path) {
   await client.exec(
     await readFile("supabase/migrations/001_hackradar.sql", "utf8"),
   );
+  await client.exec(
+    await readFile("supabase/migrations/002_phase01b_rbac.sql", "utf8"),
+  );
   useLocalDatabase(drizzle(client, { schema }));
   return client;
 }

@@ -9,6 +9,7 @@ const routes = new Map();
 for (const path of [
   "auth/login",
   "auth/register",
+  "auth/policy",
   "auth/logout",
   "auth/logout-all",
   "auth/password",

@@ -1,9 +1,21 @@
 import { z } from "zod";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "../../../db/index.js";
-import { boards } from "../../../db/schema.js";
+import { boards, users } from "../../../db/schema.js";
 import { getSessionUser, unauthorizedResponse } from "../../auth.js";
-import { isAdminEmail, jsonInput, problem, take } from "../../security.js";
+import { jsonInput, problem, take } from "../../security.js";
+import {
+  canAccessProject,
+  canAccessTeamData,
+  canLeadProject,
+  canManagePlatform,
+  canManageTeam,
+  getAccessContext,
+  removeProjectLeader,
+  setProjectMembership,
+  setTeamMembership,
+} from "../../permissions.js";
+import type { AccessContext } from "../../permissions.js";
 
 const HUB_KEY = "hub-v1";
 const httpUrl = z
@@ -93,6 +105,7 @@ export type AuditEntry = {
 };
 
 export type ProjectLeader = {
+  userId?: string;
   email: string;
   name: string;
 };
@@ -227,8 +240,15 @@ const actionSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("setProjectLeader"),
     eventId: z.string().trim().min(1).max(140),
-    email: z.string().trim().max(254),
+    userId: z.string().trim().max(140).optional().default(""),
+    email: z.string().trim().max(254).optional().default(""),
     name: z.string().trim().max(140).optional().default(""),
+  }),
+  z.object({
+    action: z.literal("setTeamMemberStatus"),
+    userId: z.string().trim().min(1).max(140),
+    role: z.enum(["owner", "member"]).optional().default("member"),
+    status: z.enum(["active", "removed"]),
   }),
   z.object({
     action: z.literal("sendNotification"),
@@ -329,63 +349,75 @@ const log = (
 const reply = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
-function isLeaderOf(state: HubState, eventId: string, userEmail: string) {
-  const leader = state.leaders[eventId];
-  return (
-    !!leader?.email &&
-    leader.email.trim().toLowerCase() === userEmail.trim().toLowerCase()
-  );
-}
-
-function present(
-  state: HubState,
-  userId: string,
-  userEmail: string,
-  admin: boolean,
-) {
-  const normalized = userEmail.trim().toLowerCase();
-  const leadingEvents = Object.entries(state.leaders)
-    .filter(([, l]) => l.email.trim().toLowerCase() === normalized)
+function present(state: HubState, ctx: AccessContext) {
+  const userId = ctx.userId;
+  const admin = canManagePlatform(ctx);
+  const isTeam = canAccessTeamData(ctx);
+  const leadingEvents = Array.from(ctx.projectRoles.entries())
+    .filter(([, role]) => role === "leader")
     .map(([eid]) => eid);
   const leadingSet = new Set(leadingEvents);
-  const approvedEvents = new Set(
-    state.requests
-      .filter((r) => r.userId === userId && r.status === "Approved")
-      .map((r) => r.eventId),
-  );
+
+  // Notifications strictly follow underlying resource permissions (no isChat bypass!).
   const visibleNotifications = admin
     ? state.notifications
-    : state.notifications.filter(
-        (n) =>
-          n.scope === "all" ||
-          n.isChat === true ||
-          approvedEvents.has(n.eventId) ||
-          leadingSet.has(n.eventId),
+    : state.notifications.filter((n) =>
+        n.scope === "all"
+          ? isTeam
+          : canAccessProject(ctx, n.eventId),
       );
   const unreadNotifications = visibleNotifications.filter(
     (n) => !n.readBy.includes(userId),
   ).length;
+
+  const visibleRequests = admin
+    ? state.requests
+    : state.requests.filter(
+        (r) => r.userId === userId || leadingSet.has(r.eventId),
+      );
+  const visibleIdeas = admin
+    ? state.ideas
+    : state.ideas.filter(
+        (i) => i.authorId === userId || canAccessProject(ctx, i.eventId),
+      );
+
+  // Request counts expose totals only for events the caller is authorized to manage.
+  const requestCounts = state.requests.reduce<Record<string, number>>(
+    (acc, r) => {
+      if (admin || leadingSet.has(r.eventId) || r.userId === userId) {
+        acc[r.eventId] = (acc[r.eventId] || 0) + 1;
+      }
+      return acc;
+    },
+    {},
+  );
+
+  // Expose leader names (not emails) to non-admin team members.
+  const visibleLeaders: Record<string, ProjectLeader> = {};
+  if (isTeam) {
+    for (const [eid, l] of Object.entries(state.leaders)) {
+      visibleLeaders[eid] = admin
+        ? l
+        : { userId: l.userId, email: "", name: l.name };
+    }
+  }
+
   return {
     isAdmin: admin,
+    isTeamMember: isTeam,
+    teamRole: ctx.teamRole,
     currentUserId: userId,
     leadingEvents,
-    leaders: state.leaders,
-    pinnedChats: state.pinnedChats,
+    leaders: visibleLeaders,
+    pinnedChats: isTeam ? state.pinnedChats : [],
     notifications: visibleNotifications,
     unreadNotifications,
-    requests: admin
-      ? state.requests
-      : state.requests.filter(
-          (r) => r.userId === userId || leadingSet.has(r.eventId),
-        ),
-    requestCounts: state.requests.reduce<Record<string, number>>((acc, r) => {
-      acc[r.eventId] = (acc[r.eventId] || 0) + 1;
-      return acc;
-    }, {}),
-    ideas: state.ideas,
-    vault: state.vault,
-    expenses: state.expenses,
-    announcements: state.announcements,
+    requests: visibleRequests,
+    requestCounts,
+    ideas: visibleIdeas,
+    vault: isTeam ? state.vault : [],
+    expenses: isTeam ? state.expenses : [],
+    announcements: isTeam ? state.announcements : [],
     audit: admin ? state.audit : [],
   };
 }
@@ -393,8 +425,11 @@ function present(
 export async function GET(req: Request) {
   const user = await getSessionUser(req);
   if (!user) return unauthorizedResponse();
-  const { state } = await readHub();
-  return reply(present(state, user.id, user.email, isAdminEmail(user.email)));
+  const [{ state }, ctx] = await Promise.all([
+    readHub(),
+    getAccessContext(user.id),
+  ]);
+  return reply(present(state, ctx));
 }
 
 export async function POST(req: Request) {
@@ -412,8 +447,10 @@ export async function POST(req: Request) {
   if (!(await take("hub:" + user.id, 60, 60))) {
     return problem(429, "Too many actions. Please wait a moment.");
   }
-  const admin = isAdminEmail(user.email);
-  const actor = user.name || user.email;
+  const ctx = await getAccessContext(user.id);
+  const admin = canManagePlatform(ctx);
+  const isTeam = canAccessTeamData(ctx);
+  const actor = user.name || "Member";
   const now = new Date().toISOString();
   const cmd = parsed.data;
 
@@ -429,6 +466,24 @@ export async function POST(req: Request) {
   if (adminOnly.has(cmd.action) && !admin) {
     return problem(403, "Administrator access required.");
   }
+  if (cmd.action === "setTeamMemberStatus" && !canManageTeam(ctx)) {
+    return problem(403, "Team owner or administrator access required.");
+  }
+  if (cmd.action === "setTeamMemberStatus") {
+    await setTeamMembership(cmd.userId, cmd.role, cmd.status);
+    const { revision, state } = await readHub();
+    const next = {
+      ...state,
+      audit: log(
+        state,
+        actor,
+        `Team member ${cmd.status}`,
+        `${cmd.userId} (${cmd.role})`,
+      ),
+    };
+    await writeHub(revision, next);
+    return reply(present(next, ctx));
+  }
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const { revision, state } = await readHub();
@@ -439,8 +494,9 @@ export async function POST(req: Request) {
         (r) => r.eventId === cmd.eventId && r.userId === user.id,
       );
       if (exists) {
-        return reply(present(state, user.id, user.email, admin));
+        return reply(present(state, ctx));
       }
+      await setProjectMembership(cmd.eventId, user.id, "member", "pending");
       next = {
         ...state,
         requests: [
@@ -449,7 +505,7 @@ export async function POST(req: Request) {
             eventId: cmd.eventId,
             eventName: cmd.eventName,
             userId: user.id,
-            userName: user.name || user.email,
+            userName: user.name || "Member",
             userEmail: user.email,
             note: cmd.note,
             status: "Pending",
@@ -460,6 +516,12 @@ export async function POST(req: Request) {
         audit: log(state, actor, "Participation request", cmd.eventName),
       };
     } else if (cmd.action === "withdrawInterest") {
+      const had = state.requests.find(
+        (r) => r.eventId === cmd.eventId && r.userId === user.id,
+      );
+      if (had && had.status === "Pending") {
+        await setProjectMembership(cmd.eventId, user.id, "member", "removed");
+      }
       next = {
         ...state,
         requests: state.requests.filter(
@@ -470,12 +532,22 @@ export async function POST(req: Request) {
     } else if (cmd.action === "reviewRequest") {
       const target = state.requests.find((r) => r.id === cmd.id);
       if (!target) return problem(404, "Request not found.");
-      if (!admin && !isLeaderOf(state, target.eventId, user.email)) {
+      if (!canLeadProject(ctx, target.eventId)) {
         return problem(
           403,
           "Only the admin or this event's Project Leader can review requests.",
         );
       }
+      await setProjectMembership(
+        target.eventId,
+        target.userId,
+        "member",
+        cmd.status === "Approved"
+          ? "approved"
+          : cmd.status === "Declined"
+            ? "removed"
+            : "pending",
+      );
       next = {
         ...state,
         requests: state.requests.map((r) =>
@@ -489,6 +561,12 @@ export async function POST(req: Request) {
         ),
       };
     } else if (cmd.action === "addIdea") {
+      if (!canAccessProject(ctx, cmd.eventId)) {
+        return problem(
+          403,
+          "Approved project membership required to submit ideas.",
+        );
+      }
       next = {
         ...state,
         ideas: [
@@ -513,6 +591,9 @@ export async function POST(req: Request) {
     } else if (cmd.action === "voteIdea") {
       const target = state.ideas.find((i) => i.id === cmd.id);
       if (!target) return problem(404, "Idea not found.");
+      if (!canAccessProject(ctx, target.eventId)) {
+        return problem(403, "Approved project membership required to vote.");
+      }
       const has = target.votes.includes(user.id);
       next = {
         ...state,
@@ -530,7 +611,7 @@ export async function POST(req: Request) {
     } else if (cmd.action === "finalizeIdea") {
       const target = state.ideas.find((i) => i.id === cmd.id);
       if (!target) return problem(404, "Idea not found.");
-      if (!admin && !isLeaderOf(state, target.eventId, user.email)) {
+      if (!canLeadProject(ctx, target.eventId)) {
         return problem(
           403,
           "Only the admin or this event's Project Leader can finalize ideas.",
@@ -548,11 +629,7 @@ export async function POST(req: Request) {
     } else if (cmd.action === "deleteIdea") {
       const target = state.ideas.find((i) => i.id === cmd.id);
       if (!target) return problem(404, "Idea not found.");
-      if (
-        !admin &&
-        target.authorId !== user.id &&
-        !isLeaderOf(state, target.eventId, user.email)
-      ) {
+      if (target.authorId !== user.id && !canLeadProject(ctx, target.eventId)) {
         return problem(
           403,
           "Only the author, Project Leader, or admin can delete this idea.",
@@ -564,6 +641,9 @@ export async function POST(req: Request) {
         audit: log(state, actor, "Deleted idea", target.title),
       };
     } else if (cmd.action === "addVault") {
+      if (!isTeam) {
+        return problem(403, "Active team membership required.");
+      }
       next = {
         ...state,
         vault: [
@@ -593,6 +673,9 @@ export async function POST(req: Request) {
         audit: log(state, actor, "Deleted vault resource", target.title),
       };
     } else if (cmd.action === "addExpense") {
+      if (!isTeam) {
+        return problem(403, "Active team membership required.");
+      }
       next = {
         ...state,
         expenses: [
@@ -661,13 +744,41 @@ export async function POST(req: Request) {
       };
     } else if (cmd.action === "setProjectLeader") {
       const leaders = { ...state.leaders };
-      const normalized = cmd.email.trim().toLowerCase();
-      if (!normalized) {
+      const prev = leaders[cmd.eventId];
+      let targetUserId = cmd.userId.trim();
+      let targetEmail = cmd.email.trim().toLowerCase();
+      let targetName = cmd.name.trim();
+      if (!targetUserId && targetEmail) {
+        const [u] = await getDb()
+          .select({ id: users.id, email: users.email, name: users.name })
+          .from(users)
+          .where(eq(users.email, targetEmail));
+        if (u) {
+          targetUserId = u.id;
+          targetEmail = u.email;
+          targetName = targetName || u.name || u.email;
+        }
+      } else if (targetUserId) {
+        const [u] = await getDb()
+          .select({ id: users.id, email: users.email, name: users.name })
+          .from(users)
+          .where(eq(users.id, targetUserId));
+        if (!u) return problem(404, "User account not found.");
+        targetEmail = u.email;
+        targetName = targetName || u.name || u.email;
+      }
+      if (!targetUserId) {
+        if (prev?.userId) await removeProjectLeader(cmd.eventId, prev.userId);
         delete leaders[cmd.eventId];
       } else {
+        if (prev?.userId && prev.userId !== targetUserId) {
+          await removeProjectLeader(cmd.eventId, prev.userId);
+        }
+        await setProjectMembership(cmd.eventId, targetUserId, "leader", "approved");
         leaders[cmd.eventId] = {
-          email: normalized,
-          name: cmd.name.trim() || normalized,
+          userId: targetUserId,
+          email: targetEmail,
+          name: targetName || targetEmail,
         };
       }
       next = {
@@ -677,7 +788,7 @@ export async function POST(req: Request) {
           state,
           actor,
           "Project leader updated",
-          `${cmd.eventId} → ${normalized || "none"}`,
+          `${cmd.eventId} → ${targetUserId || "none"}`,
         ),
       };
     } else if (cmd.action === "sendNotification") {
@@ -686,7 +797,7 @@ export async function POST(req: Request) {
       }
       if (cmd.scope === "event") {
         if (!cmd.eventId) return problem(400, "Select a hackathon event.");
-        if (!admin && !isLeaderOf(state, cmd.eventId, user.email)) {
+        if (!canLeadProject(ctx, cmd.eventId)) {
           return problem(
             403,
             "Only admin or this event's Project Leader can notify its team.",
@@ -747,7 +858,7 @@ export async function POST(req: Request) {
     }
 
     if (await writeHub(revision, next)) {
-      return reply(present(next, user.id, user.email, admin));
+      return reply(present(next, ctx));
     }
   }
   return problem(409, "Hub busy. Please retry.");

@@ -921,8 +921,15 @@ export default function App() {
     );
   }
   function exportData() {
+    // Export only authorized workspace data (never credentials, sessions, permissions, or invite secrets).
+    const safeBoard = {
+      ...board,
+      members: isAdmin ? board.members : [],
+    };
     const url = URL.createObjectURL(
-      new Blob([JSON.stringify(board, null, 2)], { type: "application/json" }),
+      new Blob([JSON.stringify(safeBoard, null, 2)], {
+        type: "application/json",
+      }),
     );
     const a = document.createElement("a");
     a.href = url;

@@ -17,7 +17,6 @@ type ChatMessage = {
   id: string;
   userId: string;
   name: string;
-  email: string;
   isAdmin: boolean;
   text: string;
   createdAt: string;

@@ -3,17 +3,25 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "../../../db/index.js";
 import { boards } from "../../../db/schema.js";
 import { getSessionUser, unauthorizedResponse } from "../../auth.js";
-import { isAdminEmail, jsonInput, problem, take } from "../../security.js";
+import { jsonInput, problem, take } from "../../security.js";
+import {
+  canAccessEventChat,
+  canAccessTeamData,
+  canManagePlatform,
+  canModerateEventChat,
+  getAccessContext,
+} from "../../permissions.js";
 
 export type ChatMessage = {
   id: string;
   userId: string;
   name: string;
-  email: string;
   isAdmin: boolean;
   text: string;
   createdAt: string;
 };
+
+type StoredChatMessage = ChatMessage & { email?: string };
 
 const MAX_MESSAGES = 300;
 const CHANNEL_RE = /^(?:team|event:[A-Za-z0-9_-]{1,140})$/;
@@ -40,26 +48,56 @@ const deleteSchema = z
 const reply = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
+// Strip sender email/contact data from all API responses.
+function sanitizeMessage(m: StoredChatMessage): ChatMessage {
+  return {
+    id: m.id,
+    userId: m.userId,
+    name: m.name,
+    isAdmin: Boolean(m.isAdmin),
+    text: m.text,
+    createdAt: m.createdAt,
+  };
+}
+
+function authorizeChannel(
+  ctx: Awaited<ReturnType<typeof getAccessContext>>,
+  channel: string,
+): Response | null {
+  if (channel === "team") {
+    return canAccessTeamData(ctx)
+      ? null
+      : problem(403, "Active team membership required for Team General chat.");
+  }
+  const eventId = channel.slice("event:".length);
+  return canAccessEventChat(ctx, eventId)
+    ? null
+    : problem(
+        403,
+        "Approved project membership required for this event chat.",
+      );
+}
+
 async function readChannel(channel: string) {
   const key = "chat:" + channel;
   const [row] = await getDb().select().from(boards).where(eq(boards.id, key));
-  if (!row) return { key, revision: 0, messages: [] as ChatMessage[] };
+  if (!row) return { key, revision: 0, messages: [] as StoredChatMessage[] };
   try {
-    const parsed = JSON.parse(row.payload) as { messages?: ChatMessage[] };
+    const parsed = JSON.parse(row.payload) as { messages?: StoredChatMessage[] };
     return {
       key,
       revision: row.revision,
       messages: Array.isArray(parsed.messages) ? parsed.messages : [],
     };
   } catch {
-    return { key, revision: row.revision, messages: [] as ChatMessage[] };
+    return { key, revision: row.revision, messages: [] as StoredChatMessage[] };
   }
 }
 
 async function saveChannel(
   key: string,
   revision: number,
-  messages: ChatMessage[],
+  messages: StoredChatMessage[],
 ) {
   const db = getDb();
   const payload = JSON.stringify({ messages: messages.slice(-MAX_MESSAGES) });
@@ -84,12 +122,19 @@ export async function GET(req: Request) {
   if (!user) return unauthorizedResponse();
   const channel = new URL(req.url).searchParams.get("channel") || "team";
   if (!CHANNEL_RE.test(channel)) return problem(400, "Invalid chat channel.");
+  const ctx = await getAccessContext(user.id);
+  const denied = authorizeChannel(ctx, channel);
+  if (denied) return denied;
   const data = await readChannel(channel);
   return reply({
     channel,
-    messages: data.messages,
+    messages: data.messages.map(sanitizeMessage),
     currentUserId: user.id,
-    isAdmin: isAdminEmail(user.email),
+    isAdmin: canManagePlatform(ctx),
+    canModerate:
+      channel === "team"
+        ? canManagePlatform(ctx)
+        : canModerateEventChat(ctx, channel.slice("event:".length)),
   });
 }
 
@@ -105,15 +150,17 @@ export async function POST(req: Request) {
       400,
     );
   }
+  const ctx = await getAccessContext(user.id);
+  const denied = authorizeChannel(ctx, parsed.data.channel);
+  if (denied) return denied;
   if (!(await take("chat:" + user.id, 30, 60))) {
     return problem(429, "Slow down — too many messages in a minute.");
   }
   const msg: ChatMessage = {
     id: crypto.randomUUID(),
     userId: user.id,
-    name: user.name || user.email.split("@")[0] || "Member",
-    email: user.email,
-    isAdmin: isAdminEmail(user.email),
+    name: user.name || "Member",
+    isAdmin: canManagePlatform(ctx),
     text: parsed.data.text,
     createdAt: new Date().toISOString(),
   };
@@ -121,7 +168,6 @@ export async function POST(req: Request) {
     const cur = await readChannel(parsed.data.channel);
     const next = [...cur.messages, msg].slice(-MAX_MESSAGES);
     if (await saveChannel(cur.key, cur.revision, next)) {
-      // Push a matching notification into hub-v1 (best-effort; never blocks chat).
       await pushChatNotification(
         parsed.data.channel,
         parsed.data.eventName,
@@ -131,7 +177,7 @@ export async function POST(req: Request) {
         {
           channel: parsed.data.channel,
           message: msg,
-          messages: next,
+          messages: next.map(sanitizeMessage),
         },
         201,
       );
@@ -169,10 +215,12 @@ async function pushChatNotification(
       resolvedName = eventId;
     }
   }
+  // Scoped strictly to underlying chat permissions (no isChat bypass!).
+  // Team General -> scope: "all" (filtered server-side to active team members).
+  // Event chat -> scope: "event" (filtered server-side to approved project members / leader / admin).
   const notice = {
     id: crypto.randomUUID(),
     scope: isTeam ? ("all" as const) : ("event" as const),
-    isChat: true,
     chatMessageId: msg.id,
     eventId,
     eventName: isTeam ? "" : resolvedName,
@@ -196,6 +244,7 @@ async function pushChatNotification(
         announcements: [],
         audit: [],
         leaders: {},
+        pinnedChats: [],
         notifications: [notice],
       });
       const ins = await db
@@ -221,7 +270,7 @@ async function pushChatNotification(
   }
 }
 
-async function removeChatNotification(msg: ChatMessage) {
+async function removeChatNotification(msg: StoredChatMessage) {
   const HUB_KEY = "hub-v1";
   const db = getDb();
   for (let i = 0; i < 3; i++) {
@@ -234,7 +283,6 @@ async function removeChatNotification(msg: ChatMessage) {
     const list = Array.isArray(cur.notifications)
       ? (cur.notifications as {
           chatMessageId?: string;
-          isChat?: boolean;
           createdAt?: string;
           authorName?: string;
           body?: string;
@@ -244,9 +292,6 @@ async function removeChatNotification(msg: ChatMessage) {
       (n) =>
         !(
           n.chatMessageId === msg.id ||
-          (n.isChat &&
-            n.createdAt === msg.createdAt &&
-            n.authorName === msg.name) ||
           (n.body === msg.text.slice(0, 160) &&
             n.createdAt === msg.createdAt &&
             n.authorName === msg.name)
@@ -270,18 +315,27 @@ export async function DELETE(req: Request) {
   if (body instanceof Response) return body;
   const parsed = deleteSchema.safeParse(body);
   if (!parsed.success) return problem(400, "Invalid request.");
-  const admin = isAdminEmail(user.email);
+  const ctx = await getAccessContext(user.id);
+  const denied = authorizeChannel(ctx, parsed.data.channel);
+  if (denied) return denied;
+  const canMod =
+    parsed.data.channel === "team"
+      ? canManagePlatform(ctx)
+      : canModerateEventChat(ctx, parsed.data.channel.slice("event:".length));
   for (let attempt = 0; attempt < 3; attempt++) {
     const cur = await readChannel(parsed.data.channel);
     const target = cur.messages.find((m) => m.id === parsed.data.id);
     if (!target) return problem(404, "Message not found.");
-    if (target.userId !== user.id && !admin) {
+    if (target.userId !== user.id && !canMod) {
       return problem(403, "You can only delete your own messages.");
     }
     const next = cur.messages.filter((m) => m.id !== parsed.data.id);
     if (await saveChannel(cur.key, cur.revision, next)) {
       await removeChatNotification(target).catch(() => {});
-      return reply({ channel: parsed.data.channel, messages: next });
+      return reply({
+        channel: parsed.data.channel,
+        messages: next.map(sanitizeMessage),
+      });
     }
   }
   return problem(409, "Chat busy. Please retry.");

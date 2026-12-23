@@ -1,9 +1,30 @@
 import { limitedText } from "./body.js";
 
 import { getDb } from "../db/index.js";
-import { rateLimits, reviewers } from "../db/schema.js";
-import { eq, sql, lt } from "drizzle-orm";
+import { rateLimits } from "../db/schema.js";
+import { sql, lt } from "drizzle-orm";
 import { getSessionUser, hashToken, unauthorizedResponse } from "./auth.js";
+import { canReviewCatalog, getAccessContext } from "./permissions.js";
+
+export type RegistrationPolicy = "invite" | "open" | "disabled";
+
+export function registrationPolicy(): RegistrationPolicy {
+  const raw = process.env.REGISTRATION_POLICY?.trim().toLowerCase();
+  if (raw === "open" || raw === "disabled" || raw === "invite") return raw;
+  // Safe private-deployment default when unset or unrecognized.
+  return "invite";
+}
+
+export async function inviteAccepted(candidate: string) {
+  const expected = process.env.SIGNUP_INVITE;
+  if (!expected || expected.length < 24 || expected.length > 128) return false;
+  const [a, b] = await Promise.all([hashToken(candidate), hashToken(expected)]);
+  let difference = 0;
+  for (let i = 0; i < a.length; i++) {
+    difference |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return difference === 0;
+}
 
 export function problem(status: number, error: string) {
   return Response.json(
@@ -81,21 +102,13 @@ export async function authBudget(request: Request, type: "login" | "join") {
   return take(type + ":ip:" + ip, type === "login" ? 40 : 12, 900);
 }
 
-export const ADMIN_EMAIL = "vishnuvardhanvn27@gmail.com";
-
-export function isAdminEmail(email?: string | null) {
-  return email?.trim().toLowerCase() === ADMIN_EMAIL;
-}
-
 export async function requireReviewer(request: Request) {
   const user = await getSessionUser(request);
   if (!user) return unauthorizedResponse();
-  if (isAdminEmail(user.email)) return null;
-  const [allowed] = await getDb()
-    .select()
-    .from(reviewers)
-    .where(eq(reviewers.userId, user.id));
-  return allowed ? null : problem(403, "Reviewer access required.");
+  const ctx = await getAccessContext(user.id);
+  return canReviewCatalog(ctx)
+    ? null
+    : problem(403, "Reviewer access required.");
 }
 
 export async function cleanup() {

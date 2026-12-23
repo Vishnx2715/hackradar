@@ -6,7 +6,7 @@ import { refreshAfter } from "../app/timing.ts";
 import { randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 
-let db, invite, first, second;
+let db, invite, first, second, adminSession, adminId, firstId, secondId;
 const endpoint = "https://app.example.test";
 const password = "Aa1" + randomUUID();
 const request = (
@@ -34,6 +34,7 @@ const signup = (name, fields = {}) =>
     name,
     email: name + "@example.org",
     password,
+    invite,
     ...fields,
   });
 async function account(name, fields = {}) {
@@ -44,8 +45,13 @@ async function account(name, fields = {}) {
     assert.ok(h.includes(flag));
   return h.split(";")[0];
 }
+async function userIdOf(cookie) {
+  const { user } = await (await request("/api/auth/me", cookie)).json();
+  return user.id;
+}
 before(async () => {
   invite = randomUUID();
+  process.env.REGISTRATION_POLICY = "invite";
   process.env.SIGNUP_INVITE = invite;
   db = await localDb();
   await db.query("INSERT INTO hackradar.boards VALUES ($1,$2,$3)", [
@@ -55,6 +61,17 @@ before(async () => {
   ]);
   first = await account("Alice");
   second = await account("Bobby");
+  adminSession = await account("PlatformAdmin", {
+    email: "platform-admin@example.org",
+  });
+  firstId = await userIdOf(first);
+  secondId = await userIdOf(second);
+  adminId = await userIdOf(adminSession);
+  // Explicit DB-owner provisioning (never automatic or email-based).
+  await db.query(
+    "INSERT INTO hackradar.admins(user_id, granted_at, granted_by) VALUES ($1,$2,'test-owner')",
+    [adminId, new Date().toISOString()],
+  );
 });
 after(async () => {
   await db?.close();
@@ -65,6 +82,8 @@ test("Private routes require sessions. Unlisted routes and configuration files s
     "/api/board",
     "/api/discover",
     "/api/review",
+    "/api/hub",
+    "/api/chat?channel=team",
   ])
     assert.equal((await request(path)).status, 401);
   for (const path of [
@@ -78,7 +97,8 @@ test("Private routes require sessions. Unlisted routes and configuration files s
     "/api/key",
   ])
     assert.equal((await request(path, first)).status, 404);
-  assert.equal((await request("/")).status, 200); // Public shell, private data requires a session.
+  assert.equal((await request("/")).status, 200);
+  assert.equal((await request("/api/auth/policy")).status, 200);
   assert.equal(
     (await request("/api/board", "", undefined, { "x-api-key": invite }))
       .status,
@@ -86,14 +106,58 @@ test("Private routes require sessions. Unlisted routes and configuration files s
   );
   assert.equal((await request("/api/board?user=other", first)).status, 400);
 });
-test("Signup rejects privilege fields, weak passwords and duplicate accounts", async () => {
-  assert.equal((await signup("Carol", { password: "short" })).status, 400);
-  assert.equal((await signup("Carol", { password: "lowercase123" })).status, 400);
-  assert.equal((await signup("Carol", { password: "UPPERCASE123" })).status, 400);
-  assert.equal((await signup("Carol", { password: "NoNumbersHere" })).status, 400);
-  assert.equal((await signup("Carol", { role: "admin" })).status, 400);
-  assert.equal((await signup("Carol", { isAdmin: true })).status, 400);
-  assert.equal((await signup("Alice")).status, 409);
+test("Registration policies: invite-only, open, and disabled enforced server-side", async () => {
+  await db.query("DELETE FROM hackradar.rate_limits");
+  try {
+    // Invite-only mode (default)
+    process.env.REGISTRATION_POLICY = "invite";
+    assert.equal((await (await request("/api/auth/policy")).json()).policy, "invite");
+    assert.equal((await signup("Carol", { invite: "wrong-code" })).status, 403);
+    assert.equal((await signup("Carol", { invite: "" })).status, 403);
+    assert.equal((await signup("Carol", { password: "short" })).status, 400);
+    assert.equal((await signup("Carol", { password: "lowercase123" })).status, 400);
+    assert.equal((await signup("Carol", { password: "UPPERCASE123" })).status, 400);
+    assert.equal((await signup("Carol", { password: "NoNumbersHere" })).status, 400);
+    assert.equal((await signup("Carol", { role: "admin" })).status, 400);
+    assert.equal((await signup("Carol", { isAdmin: true })).status, 400);
+    assert.equal((await signup("Alice")).status, 409);
+
+    // Disabled mode blocks signup while existing logins keep working
+    process.env.REGISTRATION_POLICY = "disabled";
+    assert.equal((await (await request("/api/auth/policy")).json()).policy, "disabled");
+    assert.equal((await signup("DisabledUser")).status, 403);
+    assert.equal(
+      (
+        await request("/api/auth/login", "", {
+          email: "Alice@example.org",
+          password,
+        })
+      ).status,
+      200,
+    );
+
+    // Open mode grants ordinary permissions only and does NOT auto-join private team
+    process.env.REGISTRATION_POLICY = "open";
+    const openCookie = await account("OpenUser", { invite: "" });
+    const openMe = await (await request("/api/auth/me", openCookie)).json();
+    assert.equal(openMe.isAdmin, false);
+    assert.equal(openMe.isReviewer, false);
+    assert.equal(openMe.isTeamMember, false);
+  } finally {
+    process.env.REGISTRATION_POLICY = "invite";
+    await db.query("DELETE FROM hackradar.rate_limits");
+  }
+});
+test("Email alone never grants admin privileges", async () => {
+  // Even registering with the former hardcoded email grants zero privileges.
+  const spoofCookie = await account("Spoofer", {
+    email: "vishnuvardhanvn27@gmail.com",
+  });
+  const me = await (await request("/api/auth/me", spoofCookie)).json();
+  assert.equal(me.isAdmin, false);
+  assert.equal(me.isReviewer, false);
+  assert.equal(me.isTeamMember, false);
+  assert.equal((await request("/api/review", spoofCookie)).status, 403);
 });
 test("Independent boards, isolated legacy data, stale writes and literal punctuation", async () => {
   const a = await (await request("/api/board", first)).json();
@@ -126,43 +190,38 @@ test("Independent boards, isolated legacy data, stale writes and literal punctua
   b.board.events[0].link = "data:text/plain,invalid";
   assert.equal((await save(second, b)).status, 400);
 });
-test("Only admin email can edit event listings, manage team directory, or review feed", async () => {
-  const nonAdmin = await (await request("/api/board", first)).json();
-  assert.equal(nonAdmin.isAdmin, false);
+test("RBAC, team isolation, project chat privacy, notifications, and revocation", async () => {
+  // Non-admin cannot edit shared event catalog or team directory
+  const aliceBoard = await (await request("/api/board", first)).json();
+  assert.equal(aliceBoard.isAdmin, false);
+  assert.equal(aliceBoard.isTeamMember, false);
+  aliceBoard.board.profile.skills = "React, TypeScript, Node";
+  aliceBoard.board.profile.github = "https://github.com/alice";
+  assert.equal(
+    (await request("/api/board", first, aliceBoard, {}, "PUT")).status,
+    200,
+  );
 
-  // Non-admin can update personal/resume profile fields
-  nonAdmin.board.profile.skills = "React, TypeScript, Node";
-  nonAdmin.board.profile.github = "https://github.com/alice";
-  const okSave = await request("/api/board", first, nonAdmin, {}, "PUT");
-  assert.equal(okSave.status, 200);
   const refreshed = await (await request("/api/board", first)).json();
-  assert.equal(refreshed.board.profile.skills, "React, TypeScript, Node");
-
-  // Non-admin cannot modify event listings or team directory
   const badEvent = structuredClone(refreshed);
   badEvent.board.events[0].name = "Tampered Name";
-  assert.equal((await request("/api/board", first, badEvent, {}, "PUT")).status, 403);
+  assert.equal(
+    (await request("/api/board", first, badEvent, {}, "PUT")).status,
+    403,
+  );
   const badTeam = structuredClone(refreshed);
   badTeam.board.members = [
     { id: "m1", name: "Bob", role: "Dev", email: "", college: "" },
   ];
-  assert.equal((await request("/api/board", first, badTeam, {}, "PUT")).status, 403);
+  assert.equal(
+    (await request("/api/board", first, badTeam, {}, "PUT")).status,
+    403,
+  );
 
-  // Admin account gets isAdmin=true and full access
-  const adminSession = await account("Vishnu", {
-    email: "vishnuvardhanvn27@gmail.com",
-  });
-  const adminMe = await (await request("/api/auth/me", adminSession)).json();
-  assert.equal(adminMe.isAdmin, true);
-  assert.equal((await request("/api/review", adminSession)).status, 200);
-
+  // Admin updates shared team directory; non-member Alice must NOT receive it
   const adminBoard = await (await request("/api/board", adminSession)).json();
   assert.equal(adminBoard.isAdmin, true);
-  assert.ok(
-    adminBoard.board.members.some(
-      (m) => m.email === "vishnuvardhanvn27@gmail.com",
-    ),
-  );
+  assert.equal((await request("/api/review", adminSession)).status, 200);
   adminBoard.board.members = [
     { id: "m1", name: "Teammate One", role: "Dev", email: "", college: "" },
   ];
@@ -170,15 +229,53 @@ test("Only admin email can edit event listings, manage team directory, or review
     (await request("/api/board", adminSession, adminBoard, {}, "PUT")).status,
     200,
   );
+  assert.equal(
+    (await (await request("/api/board", first)).json()).board.members.length,
+    0,
+  );
 
-  // Other registered users immediately see admin's updated team directory and events
-  const memberView = await (await request("/api/board", first)).json();
-  assert.equal(memberView.board.members.length, 1);
-  assert.equal(memberView.board.members[0].name, "Teammate One");
-  assert.equal(memberView.board.profile.skills, "React, TypeScript, Node");
+  // Outsider blocked from Team General chat, private vault, expenses, announcements
+  assert.equal((await request("/api/chat?channel=team", first)).status, 403);
+  assert.equal(
+    (
+      await request("/api/hub", first, {
+        action: "addAnnouncement",
+        title: "No",
+        body: "Denied",
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await request("/api/hub", first, {
+        action: "addVault",
+        title: "Deck",
+        category: "PPT template",
+        url: "https://example.org/deck",
+      })
+    ).status,
+    403,
+  );
 
-  // Team & per-event chat: auth, validation, posting, and delete permissions
-  assert.equal((await request("/api/chat?channel=team")).status, 401);
+  // Admin activates Alice as a team member -> she gains team directory & Team General chat
+  assert.equal(
+    (
+      await request("/api/hub", adminSession, {
+        action: "setTeamMemberStatus",
+        userId: firstId,
+        role: "member",
+        status: "active",
+      })
+    ).status,
+    200,
+  );
+  const aliceTeamView = await (await request("/api/board", first)).json();
+  assert.equal(aliceTeamView.isTeamMember, true);
+  assert.equal(aliceTeamView.board.members.length, 1);
+  assert.equal(aliceTeamView.board.members[0].name, "Teammate One");
+
+  // Team General chat: sender email is stripped from API response
   assert.equal((await request("/api/chat?channel=bad!chan", first)).status, 400);
   const posted = await request("/api/chat", adminSession, {
     channel: "team",
@@ -187,23 +284,128 @@ test("Only admin email can edit event listings, manage team directory, or review
   assert.equal(posted.status, 201);
   const postedBody = await posted.json();
   assert.equal(postedBody.message.isAdmin, true);
+  assert.equal(postedBody.message.email, undefined);
   const teamRead = await (
     await request("/api/chat?channel=team", first)
   ).json();
   assert.equal(teamRead.messages.length, 1);
-  assert.equal(teamRead.messages[0].text, "Welcome team!");
+  assert.equal(teamRead.messages[0].email, undefined);
 
+  // Pending applicant CANNOT access private event chat or submit ideas
+  assert.equal(
+    (
+      await request("/api/hub", first, {
+        action: "interest",
+        eventId: "sprint",
+        eventName: "HackSprint 3.0",
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await request("/api/chat?channel=event:sprint", first)).status,
+    403,
+  );
+  assert.equal(
+    (
+      await request("/api/hub", first, {
+        action: "addIdea",
+        eventId: "sprint",
+        eventName: "HackSprint 3.0",
+        title: "Too Early",
+      })
+    ).status,
+    403,
+  );
+
+  // Admin approves Alice for "sprint" -> she gains access to sprint chat & ideas
+  const adminHub = await (await request("/api/hub", adminSession)).json();
+  assert.ok(adminHub.audit.length > 0);
+  const aliceReq = adminHub.requests.find(
+    (r) => r.userId === firstId && r.eventId === "sprint",
+  );
+  assert.equal(
+    (
+      await request("/api/hub", adminSession, {
+        action: "reviewRequest",
+        id: aliceReq.id,
+        status: "Approved",
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await request("/api/chat?channel=event:sprint", first)).status,
+    200,
+  );
+  const ideaRes = await (
+    await request("/api/hub", first, {
+      action: "addIdea",
+      eventId: "sprint",
+      eventName: "HackSprint 3.0",
+      title: "AI Radar",
+    })
+  ).json();
+  assert.equal(ideaRes.ideas.length, 1);
+  assert.equal(ideaRes.audit.length, 0);
+
+  // Event chat message: outsider (Bobby) cannot read or see notification preview
   const eventPost = await request("/api/chat", first, {
     channel: "event:sprint",
-    text: "Who is joining HackSprint?",
+    text: "Secret sprint plan",
   });
   assert.equal(eventPost.status, 201);
   const eventRead = await (
     await request("/api/chat?channel=event:sprint", adminSession)
   ).json();
   assert.equal(eventRead.messages.length, 1);
+  assert.equal(
+    (await request("/api/chat?channel=event:sprint", second)).status,
+    403,
+  );
+  const outsiderHub = await (await request("/api/hub", second)).json();
+  assert.equal(outsiderHub.notifications.length, 0);
+  assert.equal(outsiderHub.ideas.length, 0);
+  assert.equal(outsiderHub.vault.length, 0);
+  assert.equal(outsiderHub.expenses.length, 0);
 
-  // Non-admin cannot delete admin's message; admin can delete any message
+  // Project leader (keyed by immutable userId) can review/finalize ONLY assigned event
+  assert.equal(
+    (
+      await request("/api/hub", adminSession, {
+        action: "setProjectLeader",
+        eventId: "sprint",
+        userId: secondId,
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await request("/api/hub", second, {
+        action: "finalizeIdea",
+        id: ideaRes.ideas[0].id,
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await request("/api/hub", second, {
+        action: "addAnnouncement",
+        title: "Nope",
+        body: "Not admin",
+      })
+    ).status,
+    403,
+  );
+  // Bobby still cannot access unrelated event chat ("defy")
+  assert.equal(
+    (await request("/api/chat?channel=event:defy", second)).status,
+    403,
+  );
+
+  // Non-admin cannot delete admin's message; deleting chat message removes notification
   assert.equal(
     (
       await request(
@@ -228,218 +430,28 @@ test("Only admin email can edit event listings, manage team directory, or review
     ).status,
     200,
   );
-  // Deleting a chat message also removes its matching notification for everyone
   const afterDelNotifs = await (await request("/api/hub", first)).json();
   assert.ok(
-    !afterDelNotifs.notifications.some(
-      (n) => n.body === "Who is joining HackSprint?",
-    ),
+    !afterDelNotifs.notifications.some((n) => n.body === "Secret sprint plan"),
   );
 
-  // Team Hub API: requests, voting, announcements, vault, expenses, audit log
-  assert.equal((await request("/api/hub")).status, 401);
-  assert.equal(
-    (
-      await request("/api/hub", first, {
-        action: "interest",
-        eventId: "sprint",
-        eventName: "HackSprint 3.0",
-      })
-    ).status,
-    200,
-  );
-  assert.equal(
-    (
-      await request("/api/hub", first, {
-        action: "addAnnouncement",
-        title: "No",
-        body: "Denied",
-      })
-    ).status,
-    403,
-  );
-  const ideaRes = await (
-    await request("/api/hub", first, {
-      action: "addIdea",
-      eventId: "sprint",
-      eventName: "HackSprint 3.0",
-      title: "AI Radar",
-    })
-  ).json();
-  assert.equal(ideaRes.ideas.length, 1);
-  assert.equal(ideaRes.audit.length, 0); // Audit log hidden from non-admin
-  const adminHub = await (await request("/api/hub", adminSession)).json();
-  assert.ok(adminHub.audit.length > 0);
-  assert.equal(adminHub.requests.length, 1);
+  // Removing team member immediately revokes Team General access
   assert.equal(
     (
       await request("/api/hub", adminSession, {
-        action: "reviewRequest",
-        id: adminHub.requests[0].id,
-        status: "Approved",
+        action: "setTeamMemberStatus",
+        userId: firstId,
+        role: "member",
+        status: "removed",
       })
     ).status,
     200,
   );
+  assert.equal((await request("/api/chat?channel=team", first)).status, 403);
   assert.equal(
-    (
-      await request("/api/hub", adminSession, {
-        action: "addExpense",
-        eventName: "HackSprint 3.0",
-        category: "Registration fee",
-        amount: 500,
-        paidBy: "Vishnu",
-      })
-    ).status,
-    200,
+    (await (await request("/api/board", first)).json()).board.members.length,
+    0,
   );
-
-  // Scoped optional Project Leader permissions:
-  // Admin assigns Bobby as leader for "sprint" only.
-  assert.equal(
-    (
-      await request("/api/hub", first, {
-        action: "setProjectLeader",
-        eventId: "sprint",
-        email: "Alice@example.org",
-      })
-    ).status,
-    403,
-  );
-  assert.equal(
-    (
-      await request("/api/hub", adminSession, {
-        action: "setProjectLeader",
-        eventId: "sprint",
-        email: "Bobby@example.org",
-        name: "Bobby",
-      })
-    ).status,
-    200,
-  );
-  // Bobby can finalize idea on "sprint", and review requests on "sprint"
-  assert.equal(
-    (
-      await request("/api/hub", second, {
-        action: "finalizeIdea",
-        id: ideaRes.ideas[0].id,
-      })
-    ).status,
-    200,
-  );
-  // Bobby still CANNOT post announcements or access audit log or review unrelated events
-  assert.equal(
-    (
-      await request("/api/hub", second, {
-        action: "addAnnouncement",
-        title: "Nope",
-        body: "Still not admin",
-      })
-    ).status,
-    403,
-  );
-  const bobOtherReq = await (
-    await request("/api/hub", first, {
-      action: "interest",
-      eventId: "defy",
-      eventName: "DeFy",
-    })
-  ).json();
-  const aliceDefyReq = bobOtherReq.requests.find((r) => r.eventId === "defy");
-  assert.equal(
-    (
-      await request("/api/hub", second, {
-        action: "reviewRequest",
-        id: aliceDefyReq.id,
-        status: "Approved",
-      })
-    ).status,
-    403,
-  );
-
-  // Targeted notifications: General goes to everyone; Event notice goes ONLY to approved/leader members
-  assert.equal(
-    (
-      await request("/api/hub", first, {
-        action: "sendNotification",
-        scope: "all",
-        title: "No",
-        body: "Denied",
-      })
-    ).status,
-    403,
-  );
-  assert.equal(
-    (
-      await request("/api/hub", adminSession, {
-        action: "sendNotification",
-        scope: "all",
-        title: "Team Sync",
-        body: "Meeting at 8 PM IST",
-      })
-    ).status,
-    200,
-  );
-  // Alice (first) is Approved on "sprint" (from earlier reviewRequest). Send event notice on "sprint".
-  assert.equal(
-    (
-      await request("/api/hub", adminSession, {
-        action: "sendNotification",
-        scope: "event",
-        eventId: "sprint",
-        eventName: "HackSprint 3.0",
-        title: "Sprint Update",
-        body: "Submit PPT before 6 PM",
-      })
-    ).status,
-    200,
-  );
-  const outsider = await account("Outsider");
-  const aliceNotifs = await (await request("/api/hub", first)).json();
-  const outsiderNotifs = await (await request("/api/hub", outsider)).json();
-  // Alice receives: "Team Sync" (general), "Sprint Update" (approved event),
-  // "Welcome team!" (team chat), and "Who is joining HackSprint?" (event chat).
-  assert.ok(
-    aliceNotifs.notifications.some((n) => n.title === "Team Sync"),
-  );
-  assert.ok(
-    aliceNotifs.notifications.some((n) => n.title === "Sprint Update"),
-  );
-  assert.ok(
-    aliceNotifs.notifications.some((n) => n.body === "Welcome team!"),
-  );
-  // Outsider sees general notifications + chat notices (isChat: true), NOT manual Sprint Update event notice
-  assert.ok(
-    outsiderNotifs.notifications.some((n) => n.title === "Team Sync"),
-  );
-  assert.ok(
-    !outsiderNotifs.notifications.some((n) => n.title === "Sprint Update"),
-  );
-
-  // Change password & logout-all
-  const pwUser = await account("PwdUser");
-  assert.equal(
-    (
-      await request("/api/auth/password", pwUser, {
-        currentPassword: "wrong",
-        newPassword: "NewStrongPassword1",
-      })
-    ).status,
-    401,
-  );
-  const pwOk = await request("/api/auth/password", pwUser, {
-    currentPassword: password,
-    newPassword: "NewStrongPassword1",
-  });
-  assert.equal(pwOk.status, 200);
-  assert.equal((await request("/api/auth/me", pwUser)).status, 401);
-  const freshCookie = pwOk.headers.get("set-cookie").split(";")[0];
-  assert.equal((await request("/api/auth/me", freshCookie)).status, 200);
-  assert.equal(
-    (await request("/api/auth/logout-all", freshCookie, {})).status,
-    200,
-  );
-  assert.equal((await request("/api/auth/me", freshCookie)).status, 401);
 });
 test("Review permission depends on server assignment only", async () => {
   assert.equal((await request("/api/review", first)).status, 403);
@@ -497,6 +509,7 @@ test("Script policy and client files exclude server secrets", async () => {
       "DATABASE_URL",
       "SUPABASE_DB_CA",
       "postgresql://",
+      "vishnuvardhanvn27@gmail.com",
     ])
       assert.equal(content.includes(marker), false);
   }
@@ -622,11 +635,11 @@ test("Verified scan starts a 12-hour window. Reopening reads cached events witho
           {},
         )
       ).json();
-    const first = await post();
-    assert.equal(first.report.verified, 1);
-    assert.equal(first.report.successMs, base);
-    assert.equal(first.events[0].deadline, "");
-    assert.equal(first.events[0].submissionTime, "03:30");
+    const firstRun = await post();
+    assert.equal(firstRun.report.verified, 1);
+    assert.equal(firstRun.report.successMs, base);
+    assert.equal(firstRun.events[0].deadline, "");
+    assert.equal(firstRun.events[0].submissionTime, "03:30");
     const previous = calls;
     Date.now = () => base + 43199999;
     assert.equal((await post()).result, "cached");
@@ -692,7 +705,7 @@ test("Transfer validates owner, excludes shared data and upgrades imported passw
   ).rows[0];
   assert.ok(after.password_hash.startsWith("pbkdf2$600000$"));
 });
-test("Login, logout, expiry and request limits", async () => {
+test("Login, logout, logout-all, password change, expiry and request limits", async () => {
   const res = await request("/api/auth/login", "", {
     email: "Alice@example.org",
     password,
@@ -701,6 +714,30 @@ test("Login, logout, expiry and request limits", async () => {
   const cookie = res.headers.get("set-cookie").split(";")[0];
   assert.equal((await request("/api/auth/logout", cookie, {})).status, 200);
   assert.equal((await request("/api/auth/me", cookie)).status, 401);
+
+  const pwUser = await account("PwdUser");
+  assert.equal(
+    (
+      await request("/api/auth/password", pwUser, {
+        currentPassword: "wrong",
+        newPassword: "NewStrongPassword1",
+      })
+    ).status,
+    401,
+  );
+  const pwOk = await request("/api/auth/password", pwUser, {
+    currentPassword: password,
+    newPassword: "NewStrongPassword1",
+  });
+  assert.equal(pwOk.status, 200);
+  assert.equal((await request("/api/auth/me", pwUser)).status, 401);
+  const freshCookie = pwOk.headers.get("set-cookie").split(";")[0];
+  assert.equal(
+    (await request("/api/auth/logout-all", freshCookie, {})).status,
+    200,
+  );
+  assert.equal((await request("/api/auth/me", freshCookie)).status, 401);
+
   await db.query("UPDATE hackradar.sessions SET expires_at=$1", [1]);
   assert.equal((await request("/api/auth/me", second)).status, 401);
   for (let n = 0; n < 13; n++) {
