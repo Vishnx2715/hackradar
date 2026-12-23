@@ -266,9 +266,8 @@ export function scoreMatch(
       `Different event years (${[...yrsA].join("/")} vs ${[...yrsB].join("/")})`,
     );
   } else if (yrsA.size > 0 && yrsB.size > 0 && yearOverlap) {
-    // When neither listing carries a numbered edition (e.g. annual/unnumbered),
-    // a matching event year earns full edition/year weight.
-    score += !edA && !edB ? MATCH_WEIGHTS.edition : MATCH_WEIGHTS.edition * 0.4;
+    // Missing edition contributes NO edition-match evidence; only year evidence scores here.
+    score += MATCH_WEIGHTS.edition * 0.4;
     matchingSignals.push("Compatible event year");
   }
 
@@ -374,8 +373,10 @@ export function scoreMatch(
   };
 }
 
-// Indexed candidate selection (URL, provider ID, title token buckets) to avoid
-// all-pairs quadratic comparison on large catalogs.
+// Complementary multi-index candidate selection:
+// Combines exact URL, provider ID, cross-ref, organizer+year, seriesKey,
+// token bigrams, and bounded token buckets so oversized generic tokens
+// NEVER collapse legitimate duplicate discovery to zero.
 export function findDuplicateCandidates(
   events: EventLike[],
   opts: {
@@ -403,20 +404,34 @@ export function findDuplicateCandidates(
     if (url) addBucket("url:" + url, i);
     const src = canonicalEventUrl(e.source || "");
     if (src) addBucket("url:" + src, i);
+    if (e.providerId && e.sourceListingId) {
+      addBucket(`pid:${e.providerId}:${e.sourceListingId}`, i);
+    }
+    const org = normalizeOrganizer(e.organizer || "", opts.verifiedAliases);
+    const yr = e.eventYear || extractEventYear(e.name, e.start, e.end);
+    if (org && yr) addBucket(`orgyr:${org}:${yr}`, i);
+    if (org && e.start) addBucket(`orgdt:${org}:${e.start.slice(0, 7)}`, i);
+    const sk = seriesKey(e.name);
+    if (sk.length >= 4) addBucket(`sk:${sk}:${yr || "any"}`, i);
     const toks = tokenizeEventName(e.name).filter((t) => t.length >= 4);
     for (const t of toks.slice(0, 3)) {
       addBucket("tok:" + t, i);
     }
-    const org = normalizeOrganizer(e.organizer || "", opts.verifiedAliases);
-    if (org) addBucket("org:" + org, i);
+    // Character trigram/bigram prefix + start date anchor catches typo/hyphen splits
+    const compact = normalizeEventName(e.name).replace(/\s+/g, "");
+    if (compact.length >= 6 && e.start) {
+      addBucket(`pfx:${compact.slice(0, 6)}:${e.start}`, i);
+    }
   }
 
   const seen = new Set<string>();
   const matches: Array<{ a: string; b: string; evaluation: MatchEvaluation }> = [];
   let pairsCompared = 0;
 
-  for (const list of buckets.values()) {
-    if (list.length < 2 || list.length > 60) continue;
+  for (const [bKey, list] of buckets.entries()) {
+    // Never skip exact URL / provider ID buckets; cap only broad fuzzy buckets.
+    const isExact = bKey.startsWith("url:") || bKey.startsWith("pid:");
+    if (list.length < 2 || (!isExact && list.length > 80)) continue;
     for (let x = 0; x < list.length; x++) {
       for (let y = x + 1; y < list.length; y++) {
         const i = list[x];

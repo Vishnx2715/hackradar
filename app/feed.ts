@@ -18,6 +18,15 @@ import {
   type VerificationHistoryEntry,
 } from "./conflicts.js";
 import {
+  findDuplicateCandidates,
+  type DuplicateReviewItem,
+  type MergeRecord,
+} from "./deduplication.js";
+import {
+  detectDeadlineChange,
+  type EventChangeRecord,
+} from "./lifecycle.js";
+import {
   classifyFailure,
   computeBackoffMs,
   FRESH_MS,
@@ -95,6 +104,11 @@ export type Cache = {
   pending?: Hack[];
   verification?: Record<string, EventVerificationRecord>;
   history?: VerificationHistoryEntry[];
+  aliases?: Record<string, string>;
+  merges?: MergeRecord[];
+  duplicateQueue?: DuplicateReviewItem[];
+  blockedPairs?: string[];
+  changes?: EventChangeRecord[];
 };
 export const emptyCache: Cache = {
   report: {
@@ -216,6 +230,14 @@ export async function collect(
     ...(previous.verification || {}),
   };
   let nextHistory: VerificationHistoryEntry[] = [...(previous.history || [])];
+  const nextChanges: EventChangeRecord[] = [...(previous.changes || [])];
+  const aliases: Record<string, string> = { ...(previous.aliases || {}) };
+  const merges: MergeRecord[] = [...(previous.merges || [])];
+  const blockedPairs: string[] = [...(previous.blockedPairs || [])];
+  const blockedSet = new Set(blockedPairs);
+  const duplicateQueue: DuplicateReviewItem[] = [
+    ...(previous.duplicateQueue || []),
+  ];
   const verifiedFieldsList = [
     "name",
     "mode",
@@ -573,9 +595,58 @@ export async function collect(
         .filter((k) => old[k] !== e[k])
         .map((k) => k + " · " + (old[k] || "—") + " → " + (e[k] || "—"));
       if (changes.length) log(e.name, changes.join(", ").slice(0, 320));
+      const regChg = detectDeadlineChange({
+        eventId: e.id,
+        field: "deadline",
+        prevDate: old.deadline,
+        prevTime: old.time,
+        nextDate: e.deadline,
+        nextTime: e.time,
+        detectedAt: now,
+      });
+      if (regChg && !nextChanges.some((c) => c.changeId === regChg.changeId)) {
+        nextChanges.unshift(regChg);
+      }
+      const subChg = detectDeadlineChange({
+        eventId: e.id,
+        field: "submission",
+        prevDate: old.submission,
+        prevTime: old.submissionTime,
+        nextDate: e.submission,
+        nextTime: e.submissionTime,
+        detectedAt: now,
+      });
+      if (subChg && !nextChanges.some((c) => c.changeId === subChg.changeId)) {
+        nextChanges.unshift(subChg);
+      }
     }
     events.set(key, e);
     report.verified++;
+  }
+  // Multi-signal duplicate candidate scan across active catalog events.
+  const allActive = [...events.values()];
+  const candScan = findDuplicateCandidates(allActive, { blockedPairs: blockedSet });
+  for (const m of candScan.matches) {
+    const pairKey = [m.a, m.b].sort().join("::");
+    if (
+      duplicateQueue.some(
+        (q) =>
+          [q.candidateEventId, q.matchedEventId].sort().join("::") === pairKey,
+      )
+    ) {
+      continue;
+    }
+    duplicateQueue.unshift({
+      id: `dup-${pairKey}`,
+      candidateEventId: m.a,
+      matchedEventId: m.b,
+      score: m.evaluation.score,
+      decision: m.evaluation.decision,
+      matchingSignals: m.evaluation.matchingSignals,
+      conflictingSignals: m.evaluation.conflictingSignals,
+      status: "PENDING",
+      detectedAt: now,
+    });
   }
   // Finalize per-source retry eligibility & failure counters.
   for (const src of Object.values(sources)) {
@@ -642,6 +713,11 @@ export async function collect(
     offset: previous.offset + follow.length,
     verification,
     history: nextHistory,
+    aliases,
+    merges: merges.slice(0, 100),
+    duplicateQueue: duplicateQueue.slice(0, 100),
+    blockedPairs: blockedPairs.slice(0, 200),
+    changes: nextChanges.slice(0, 100),
     pending: [
       ...new Map(
         [...queue, ...(previous.pending || [])]

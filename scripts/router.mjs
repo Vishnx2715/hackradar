@@ -19,6 +19,7 @@ for (const path of [
   "chat",
   "drafts",
   "hub",
+  "intelligence",
   "discover",
   "review",
 ]) {

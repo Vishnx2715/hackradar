@@ -256,7 +256,10 @@ test("Duplicate detection quality metrics & 100..10000 event benchmarks", () => 
     else fn++;
   }
   assert.equal(fp, 0, "Expected zero incorrect automatic merges");
-  assert.equal(tp, 2);
+  // Phase 02B.3.1: p2a/p2b omits edition, country and mode, so without artificial
+  // missing-edition score inflation it rightly stays below 95 (POSSIBLE_DUPLICATE review)
+  // while the exact-URL duplicate p1a/p1b auto-merges safely.
+  assert.equal(tp, 1);
   console.log(`DEDUPE_QUALITY tp=${tp} fp=${fp} tn=${tn} fn=${fn}`);
 
   for (const size of [100, 500, 1000, 5000, 10000]) {

@@ -89,7 +89,10 @@ import type { SyncResult } from "./timing";
 import type { Report } from "./feed";
 import { Globe } from "./globe";
 import { Directory, Switches, Discover, location, modes } from "./extras";
-import { calendarSlot, googleCalendarUrl } from "./calendar";
+import {
+  calendarMilestones,
+  googleCalendarMilestoneUrl,
+} from "./calendar";
 import { TeamChat, eventChannelId } from "./chat";
 import { HubView } from "./hub";
 import {
@@ -379,8 +382,7 @@ function fields(e: Hack, now: string) {
   });
 }
 function Details({ e, now }: { e: Hack; now: string }) {
-  const gcal = googleCalendarUrl(e);
-  const slot = calendarSlot(e);
+  const milestones = calendarMilestones(e);
   const [detailOpen, setDetailOpen] = useState(false);
   const [evLoading, setEvLoading] = useState(false);
   const [evDetail, setEvDetail] = useState<{
@@ -439,12 +441,24 @@ function Details({ e, now }: { e: Hack; now: string }) {
           {e.name} <Verify e={e} />
         </h2>
       </div>
-      {slot && gcal && (
-        <div className="row" style={{ marginBottom: 14 }}>
-          <a href={gcal} target="_blank" rel="noreferrer" className="btn">
-            <CalendarPlus />
-            Add to Google Calendar
-          </a>
+      {milestones.length > 0 && (
+        <div
+          className="row"
+          style={{ marginBottom: 14, flexWrap: "wrap", gap: 8 }}
+        >
+          {milestones.map((m) => (
+            <a
+              key={m.uid}
+              href={googleCalendarMilestoneUrl(e, m)}
+              target="_blank"
+              rel="noreferrer"
+              className="btn"
+            >
+              <CalendarPlus />
+              {m.label}
+              {m.allDay ? " (all-day)" : ""}
+            </a>
+          ))}
         </div>
       )}
       {(!e.fees || !e.team || (!e.deadline && e.submission)) && (
