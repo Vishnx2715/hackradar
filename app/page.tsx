@@ -381,6 +381,56 @@ function fields(e: Hack, now: string) {
 function Details({ e, now }: { e: Hack; now: string }) {
   const gcal = googleCalendarUrl(e);
   const slot = calendarSlot(e);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [evLoading, setEvLoading] = useState(false);
+  const [evDetail, setEvDetail] = useState<{
+    eventStatus?: string;
+    availability?: string;
+    linkStatus?: string;
+    fields?: Record<
+      string,
+      {
+        value: unknown;
+        verificationStatus: string;
+        sourceUrl?: string;
+        sourceType?: string;
+        verifiedAt?: string;
+        freshnessStatus?: string;
+      }
+    >;
+    conflicts?: {
+      field: string;
+      previousValue: unknown;
+      candidateValue: unknown;
+      status: string;
+      reason: string;
+    }[];
+  } | null>(null);
+  const [evHistory, setEvHistory] = useState<
+    {
+      field: string;
+      previousValue: unknown;
+      newValue: unknown;
+      at: string;
+      reason: string;
+    }[]
+  >([]);
+  useEffect(() => {
+    if (!detailOpen || evDetail !== null) return;
+    setEvLoading(true);
+    fetch("/api/discover?eventId=" + encodeURIComponent(e.id), {
+      cache: "no-store",
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d) {
+          setEvDetail(d.verificationDetail || null);
+          setEvHistory(d.verificationHistory || []);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setEvLoading(false));
+  }, [detailOpen, evDetail, e.id]);
   return (
     <div className="pad">
       <div className="detailTitle">
@@ -425,6 +475,95 @@ function Details({ e, now }: { e: Hack; now: string }) {
           </div>
         ))}
       </dl>
+      <details
+        style={{ marginTop: 14 }}
+        onToggle={(ev) =>
+          setDetailOpen((ev.currentTarget as HTMLDetailsElement).open)
+        }
+      >
+        <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+          Verification details &amp; evidence
+        </summary>
+        {evLoading ? (
+          <p className="teamMuted">Loading verification evidence…</p>
+        ) : !evDetail ? (
+          <p className="teamMuted" style={{ fontSize: 13 }}>
+            Legacy catalog record — field-level evidence will populate on the
+            next official verification check.
+          </p>
+        ) : (
+          <div style={{ display: "grid", gap: 8, marginTop: 8, fontSize: 13 }}>
+            <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+              <span className="tag t0">Status: {evDetail.eventStatus}</span>
+              <span className="tag t0">
+                Availability: {evDetail.availability}
+              </span>
+              <span className="tag t0">Link: {evDetail.linkStatus}</span>
+            </div>
+            {evDetail.conflicts &&
+              evDetail.conflicts.some((c) => c.status === "UNRESOLVED") && (
+                <div className="alert" role="alert">
+                  <TriangleAlert />
+                  <span>
+                    Conflicting deadlines or details detected. Check official
+                    sources before applying.
+                  </span>
+                </div>
+              )}
+            {evDetail.fields && (
+              <div className="teamTableWrap">
+                <table className="teamTable">
+                  <thead>
+                    <tr>
+                      <th>Field</th>
+                      <th>Status</th>
+                      <th>Source</th>
+                      <th>Last verified</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {Object.entries(evDetail.fields)
+                      .filter(([, f]) => f.verificationStatus !== "MISSING")
+                      .map(([k, f]) => (
+                        <tr key={k}>
+                          <td>{k}</td>
+                          <td>{f.verificationStatus}</td>
+                          <td>
+                            {f.sourceUrl ? (
+                              <a
+                                href={f.sourceUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                {f.sourceType || "Official source"}
+                              </a>
+                            ) : (
+                              f.sourceType || "Legacy"
+                            )}
+                          </td>
+                          <td>{f.verifiedAt ? fmt(f.verifiedAt.slice(0, 10)) : "—"}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {evHistory.length > 0 && (
+              <div>
+                <strong>Recent verified changes</strong>
+                <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+                  {evHistory.slice(0, 5).map((h, i) => (
+                    <li key={i}>
+                      {h.field}: {String(h.previousValue || "—")} →{" "}
+                      {String(h.newValue || "—")} ({h.at.slice(0, 10)})
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+      </details>
     </div>
   );
 }
@@ -495,6 +634,19 @@ export default function App() {
     [syncError, setSyncError] = useState(""),
     [accountEmail, setAccountEmail] = useState(""),
     [isAdmin, setIsAdmin] = useState(false),
+    [verificationSummary, setVerificationSummary] = useState<
+      Record<
+        string,
+        {
+          eventStatus: string;
+          availability: string;
+          linkStatus: string;
+          conflictCount: number;
+          legacy?: boolean;
+          updatedAt: string;
+        }
+      >
+    >({}),
     [chatChannel, setChatChannel] = useState("team"),
     [dark, setDark] = useState(false),
     [pendingBadge, setPendingBadge] = useState(0),
@@ -680,6 +832,11 @@ export default function App() {
       }
       recent.current = data.events;
       setReport(data.report);
+      if ("verificationSummary" in data && data.verificationSummary) {
+        setVerificationSummary(
+          data.verificationSummary as typeof verificationSummary,
+        );
+      }
       setBoard((b) => mergeFeed(b, data.events));
       if (data.result === "busy")
         setSyncError("Another check is still pending. Try again shortly.");
@@ -762,7 +919,29 @@ export default function App() {
           /no limit|any|unlimited/i.test(e.team) ||
           (!!range && Number(size) >= range[0] && Number(size) <= range[1])) &&
         (!verification ||
-          !!e.personal === (verification === "Confirmed by me")) &&
+          (verification === "Confirmed by me"
+            ? !!e.personal
+            : verification === "Official source"
+              ? !e.personal
+              : verification === "Verified"
+                ? verificationSummary[e.id]?.eventStatus === "VERIFIED" ||
+                  (!verificationSummary[e.id] && e.verified)
+                : verification === "Partially verified"
+                  ? verificationSummary[e.id]?.eventStatus ===
+                    "PARTIALLY_VERIFIED"
+                  : verification === "Stale"
+                    ? verificationSummary[e.id]?.eventStatus === "STALE"
+                    : verification === "Needs review"
+                      ? verificationSummary[e.id]?.eventStatus ===
+                          "CONFLICTING" ||
+                        verificationSummary[e.id]?.eventStatus ===
+                          "PENDING_VERIFICATION" ||
+                        !e.verified
+                      : verification === "Missing registration deadline"
+                        ? !e.deadline
+                        : verification === "Missing eligibility"
+                          ? !e.eligibility?.trim()
+                          : true)) &&
         (!fee || /^free/i.test(e.fees)) &&
         (!theme || e.themes.includes(theme)) &&
         (!city ||
@@ -854,6 +1033,7 @@ export default function App() {
         board: Board;
         revision: number;
         report?: Report;
+        verificationSummary?: typeof verificationSummary;
       };
       if (!data.owner) throw Error();
       if (owner.current && owner.current !== data.owner) {
@@ -863,6 +1043,9 @@ export default function App() {
       setAccountEmail(data.accountEmail);
       setIsAdmin(Boolean(data.isAdmin));
       setReport((data as { report?: Report }).report);
+      if (data.verificationSummary) {
+        setVerificationSummary(data.verificationSummary);
+      }
       setBoard(data.board);
       rev.current = data.revision;
       setReady(true);
@@ -1474,6 +1657,12 @@ export default function App() {
                     }
                   >
                     <option value="">All sources</option>
+                    <option>Verified</option>
+                    <option>Partially verified</option>
+                    <option>Stale</option>
+                    <option>Needs review</option>
+                    <option>Missing registration deadline</option>
+                    <option>Missing eligibility</option>
                     <option>Official source</option>
                     <option>Confirmed by me</option>
                   </select>
@@ -1583,6 +1772,17 @@ export default function App() {
                       <Tags e={e} />
                       {e.category && (
                         <span className="tag own">{e.category}</span>
+                      )}
+                      {verificationSummary[e.id]?.eventStatus ===
+                        "CONFLICTING" && (
+                        <span className="tag t1" title="Conflicting source details">
+                          Conflict
+                        </span>
+                      )}
+                      {verificationSummary[e.id]?.eventStatus === "STALE" && (
+                        <span className="tag t1" title="Previously verified; latest check stale">
+                          Stale
+                        </span>
                       )}
                     </div>
                     <div className="facts">

@@ -1,8 +1,22 @@
 import { limitedText } from "./body.js";
 import { starters } from "./catalog.js";
 import { canonical, duplicate, type Hack, status } from "./data.js";
-import type { EventVerificationRecord } from "./verification.js";
-import type { VerificationHistoryEntry } from "./conflicts.js";
+import {
+  addEvidence,
+  classifyLinkState,
+  createEvidence,
+  deriveEventStatus,
+  legacyVerificationRecord,
+  validateEventIdentity,
+  validateSchedule,
+  type EventVerificationRecord,
+  type SourceAuthority,
+} from "./verification.js";
+import {
+  appendHistory,
+  reconcileField,
+  type VerificationHistoryEntry,
+} from "./conflicts.js";
 import {
   classifyFailure,
   computeBackoffMs,
@@ -198,6 +212,29 @@ export async function collect(
     sources,
   };
   const hashes = { ...previous.hashes };
+  const verification: Record<string, EventVerificationRecord> = {
+    ...(previous.verification || {}),
+  };
+  let nextHistory: VerificationHistoryEntry[] = [...(previous.history || [])];
+  const verifiedFieldsList = [
+    "name",
+    "mode",
+    "registration",
+    "link",
+    "start",
+    "end",
+    "deadline",
+    "time",
+    "submission",
+    "submissionTime",
+    "eligibility",
+    "team",
+    "fees",
+    "prizes",
+    "venue",
+    "city",
+    "country",
+  ] as const;
   const events = new Map(
     previous.events
       .filter(
@@ -403,14 +440,114 @@ export async function collect(
           src.successfulCount++;
           continue;
         }
+        // Validate schedule consistency & edition identity before accepting extracted updates.
+        const sched = validateSchedule({
+          start: item.start,
+          end: item.end,
+          deadline: item.deadline,
+          submission: item.submission,
+        });
+        const ident = fresh
+          ? { match: true }
+          : validateEventIdentity(
+              { name: e.name, start: e.start, end: e.end, link: e.link },
+              { name: item.name, start: item.start, end: item.end },
+            );
+        if (!sched.valid || !ident.match) {
+          report.review++;
+          src.successfulCount++;
+          continue;
+        }
+        // Record field-level evidence & reconcile against existing verification metadata.
+        const authority: SourceAuthority =
+          dp || df ? "AUTHORIZED_REGISTRATION_PLATFORM" : "OFFICIAL_ORGANIZER";
+        const method = dp ? "devpost-html" : df ? "devfolio-schedule" : "organizer-html";
+        const normalizedValues: Record<string, unknown> = {};
+        const observedFields: string[] = [];
+        for (const fk of verifiedFieldsList) {
+          const val = item[fk];
+          if (val !== undefined && val !== null && String(val).trim() !== "") {
+            normalizedValues[fk] = val;
+            observedFields.push(fk);
+          }
+        }
+        const evRecord: EventVerificationRecord = verification[item.id]
+          ? {
+              ...verification[item.id],
+              fields: { ...verification[item.id].fields },
+              evidence: [...verification[item.id].evidence],
+              conflicts: [...verification[item.id].conflicts],
+            }
+          : { ...legacyVerificationRecord(e, now), legacy: false };
+        const evidence = createEvidence({
+          sourceId: srcId,
+          sourceUrl: url,
+          sourceAuthority: authority,
+          observedAt: now,
+          verifiedAt: now,
+          method,
+          fields: observedFields,
+          normalizedValues,
+        });
+        evRecord.evidence = addEvidence(evRecord.evidence, evidence);
+        const mergedItem: Hack = { ...item };
+        for (const fk of verifiedFieldsList) {
+          const rec = reconcileField({
+            eventId: item.id,
+            field: fk,
+            existing: evRecord.fields[fk],
+            candidateValue: item[fk],
+            sourceUrl: url,
+            sourceAuthority: authority,
+            observedAt: now,
+            method,
+            evidenceRef: evidence.id,
+          });
+          evRecord.fields[fk] = rec.nextField;
+          if (rec.conflict) {
+            evRecord.conflicts = [
+              rec.conflict,
+              ...evRecord.conflicts.filter((c) => c.field !== fk),
+            ].slice(0, 12);
+          }
+          // Preserve previously verified / reviewer-corrected value when weaker/conflicting.
+          if (!rec.accepted && rec.nextField.value !== undefined && String(rec.nextField.value).trim() !== "") {
+            (mergedItem as Record<string, unknown>)[fk] = rec.nextField.value;
+          }
+          if (rec.historyEntry) {
+            nextHistory = appendHistory(nextHistory, rec.historyEntry);
+          }
+        }
+        evRecord.availability = "AVAILABLE";
+        evRecord.linkStatus = classifyLinkState(url, 200, html);
+        evRecord.legacy = false;
+        evRecord.eventStatus = deriveEventStatus(evRecord);
+        evRecord.updatedAt = now;
+        verification[mergedItem.id] = evRecord;
+
         verified.push({
-          ...item,
+          ...mergedItem,
           refreshed: now,
           checked: fresh ? now.slice(0, 10) : e.checked,
         });
         src.successfulCount++;
         report.alerts = report.alerts.filter((x) => x !== key);
       } catch (reason) {
+        const prevRec = verification[e.id];
+        if (prevRec) {
+          const httpMatch =
+            reason instanceof Error ? reason.message.match(/^HTTP (\d{3})\b/) : null;
+          const code = httpMatch ? Number(httpMatch[1]) : undefined;
+          verification[e.id] = {
+            ...prevRec,
+            availability:
+              code === 401 || code === 403
+                ? "RESTRICTED"
+                : "TEMPORARILY_UNAVAILABLE",
+            linkStatus: classifyLinkState(url, code),
+            updatedAt: now,
+          };
+        }
         failed(reason, src);
       } finally {
         src.durationMs += Date.now() - itemStart;
@@ -503,8 +640,8 @@ export async function collect(
     events: [...events.values()],
     hashes,
     offset: previous.offset + follow.length,
-    verification: previous.verification,
-    history: previous.history,
+    verification,
+    history: nextHistory,
     pending: [
       ...new Map(
         [...queue, ...(previous.pending || [])]

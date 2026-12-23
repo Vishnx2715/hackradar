@@ -207,6 +207,43 @@ export async function GET(req: Request) {
       };
   const canSeeTeam = canAccessTeamData(ctx);
   const base = applyShared(raw, sharedRes.data, canSeeTeam);
+  const verificationSummary: Record<
+    string,
+    {
+      eventStatus: string;
+      availability: string;
+      linkStatus: string;
+      conflictCount: number;
+      legacy?: boolean;
+      updatedAt: string;
+    }
+  > = {};
+  for (const [eid, vr] of Object.entries(cache.verification || {})) {
+    verificationSummary[eid] = {
+      eventStatus: vr.eventStatus,
+      availability: vr.availability,
+      linkStatus: vr.linkStatus,
+      conflictCount: vr.conflicts.filter((c) => c.status === "UNRESOLVED").length,
+      legacy: vr.legacy,
+      updatedAt: vr.updatedAt,
+    };
+  }
+  const mergedBoard = mergeFeed(base, cache.events);
+  // Ensure personalMeta (saved, category, notes) also applies to newly discovered
+  // feed events that were not in the starter/shared catalog yet.
+  if (raw.personalMeta) {
+    mergedBoard.events = mergedBoard.events.map((ev) => {
+      const meta = raw.personalMeta?.[ev.id];
+      return meta
+        ? {
+            ...ev,
+            saved: meta.saved ?? ev.saved,
+            category: meta.category ?? ev.category,
+            notes: meta.notes ?? ev.notes,
+          }
+        : ev;
+    });
+  }
   return reply({
     owner: user.id,
     accountEmail: email,
@@ -215,8 +252,9 @@ export async function GET(req: Request) {
     isTeamMember: canSeeTeam,
     teamRole: ctx.teamRole,
     revision: row?.revision || 0,
-    board: mergeFeed(base, cache.events),
+    board: mergedBoard,
     report: cache.report,
+    verificationSummary,
   });
 }
 

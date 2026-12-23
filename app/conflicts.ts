@@ -166,8 +166,14 @@ export function reconcileField(input: ReconciliationInput): ReconciliationResult
     };
   }
 
-  // Case B: Higher authority OR explicit organizer extension / authorized reviewer supersession.
-  if (explicitSupersede || candRank > prevRank) {
+  // Case B: Higher authority, explicit organizer extension/reviewer supersession,
+  // OR the exact same authoritative source URL updating its own published value.
+  const sameSourceUpdate =
+    Boolean(existing.sourceUrl) &&
+    existing.sourceUrl === sourceUrl &&
+    candRank === prevRank &&
+    sourceAuthority !== "DISCOVERY_DIRECTORY";
+  if (explicitSupersede || candRank > prevRank || sameSourceUpdate) {
     return {
       accepted: true,
       nextField: {
@@ -193,7 +199,9 @@ export function reconcileField(input: ReconciliationInput): ReconciliationResult
         at: observedAt,
         reason: explicitSupersede
           ? "Official update or reviewer supersession"
-          : "Higher source authority update",
+          : sameSourceUpdate
+            ? "Authoritative source updated its published value"
+            : "Higher source authority update",
         reviewer,
       },
     };

@@ -3,13 +3,39 @@ import { getSessionUser, unauthorizedResponse } from "../../auth.js";
 import { readCache, synchronize } from "../../sync.js";
 import { type Cache } from "../../feed.js";
 
-const response = ({ report, events }: Cache, result = "cached") =>
-  Response.json(
+const response = (
+  { report, events, verification, history }: Cache,
+  result = "cached",
+  eventId = "",
+) => {
+  const verificationSummary: Record<
+    string,
+    {
+      eventStatus: string;
+      availability: string;
+      linkStatus: string;
+      conflictCount: number;
+      legacy?: boolean;
+      updatedAt: string;
+    }
+  > = {};
+  for (const [eid, vr] of Object.entries(verification || {})) {
+    verificationSummary[eid] = {
+      eventStatus: vr.eventStatus,
+      availability: vr.availability,
+      linkStatus: vr.linkStatus,
+      conflictCount: vr.conflicts.filter((c) => c.status === "UNRESOLVED").length,
+      legacy: vr.legacy,
+      updatedAt: vr.updatedAt,
+    };
+  }
+  return Response.json(
     {
       report,
       events,
       result,
-      status: report.status || (report.attempt ? "PARTIAL_SUCCESS" : "NEVER_CHECKED"),
+      status:
+        report.status || (report.attempt ? "PARTIAL_SUCCESS" : "NEVER_CHECKED"),
       lastAttemptAt: report.attempt || "",
       lastSuccessAt: report.success || "",
       lastSuccessfulDiscoveryAt: report.lastSuccessfulDiscoveryAt || "",
@@ -22,12 +48,23 @@ const response = ({ report, events }: Cache, result = "cached") =>
       deferredCount: report.deferred || 0,
       durationMs: report.durationMs || 0,
       sources: report.sources || {},
+      verificationSummary,
+      ...(eventId
+        ? {
+            verificationDetail: verification?.[eventId] || null,
+            verificationHistory: (history || []).filter(
+              (h) => h.eventId === eventId,
+            ),
+          }
+        : {}),
     },
     { headers: { "Cache-Control": "no-store" } },
   );
+};
 export async function GET(request: Request) {
   if (!(await getSessionUser(request))) return unauthorizedResponse();
-  return response((await readCache()).cache);
+  const eventId = new URL(request.url).searchParams.get("eventId") || "";
+  return response((await readCache()).cache, "cached", eventId);
 }
 export async function POST(request: Request) {
   if (!(await getSessionUser(request))) return unauthorizedResponse();

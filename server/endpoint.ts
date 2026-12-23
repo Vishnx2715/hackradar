@@ -22,6 +22,10 @@ export function endpoint(
         const validQuery =
           !url.search ||
           (manual && request.method === "POST" && url.search === "?manual=1") ||
+          (manual &&
+            request.method === "GET" &&
+            url.searchParams.size === 1 &&
+            url.searchParams.has("eventId")) ||
           (allowChannelQuery &&
             request.method === "GET" &&
             url.searchParams.size === 1 &&
