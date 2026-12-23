@@ -7,6 +7,7 @@ import { jsonInput, problem, take } from "../../security.js";
 
 const DRAFT_SCOPES = ["project", "task", "note", "profile", "event"] as const;
 const MAX_DRAFT_BYTES = 200_000;
+const DRAFT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000; // 30 days server-side retention
 const FORBIDDEN_KEYS =
   /(?:password|passwordhash|password_hash|token|secret|invite|cookie|session|credential)/i;
 
@@ -101,8 +102,14 @@ export async function PUT(req: Request) {
   const entryId = `${parsed.data.scope}:${parsed.data.key}`;
   for (let attempt = 0; attempt < 3; attempt++) {
     const cur = await readDrafts(user.id);
+    const cutoff = Date.now() - DRAFT_RETENTION_MS;
+    const pruned: DraftStore = {};
+    for (const [k, v] of Object.entries(cur.drafts)) {
+      const ts = Date.parse(v.updatedAt);
+      if (!Number.isFinite(ts) || ts >= cutoff) pruned[k] = v;
+    }
     const next: DraftStore = {
-      ...cur.drafts,
+      ...pruned,
       [entryId]: {
         scope: parsed.data.scope,
         key: parsed.data.key,

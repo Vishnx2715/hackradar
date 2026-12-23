@@ -42,6 +42,7 @@ const restoreReqSchema = z
     mode: z.enum(["preview", "apply"]),
     strategy: z.enum(["merge", "replace"]).optional().default("merge"),
     confirm: z.boolean().optional().default(false),
+    expectedRevision: z.number().int().min(0).optional(),
     backup: z.unknown(),
   })
   .strict();
@@ -256,9 +257,20 @@ export async function POST(req: Request) {
       mode: "preview",
       version: parsedBackup.version,
       scope: parsedBackup.scope,
+      revision: existingRow?.revision || 0,
       diff,
       invalid: [],
     });
+  }
+
+  if (
+    typeof parsedReq.data.expectedRevision === "number" &&
+    parsedReq.data.expectedRevision !== (existingRow?.revision || 0)
+  ) {
+    return problem(
+      409,
+      "Workspace changed since preview. Run preview again before restoring.",
+    );
   }
 
   if (parsedReq.data.strategy === "replace" && !parsedReq.data.confirm) {

@@ -321,3 +321,171 @@ test("Scoped backup/export uses real package version, excludes secrets, and enfo
     200,
   );
 });
+
+test("Restore preview returns revision and rejects stale expectedRevision with HTTP 409", async () => {
+  const personal = await (
+    await req("/api/backup?scope=personal", userACookie)
+  ).json();
+  const preview = await (
+    await req("/api/backup", userACookie, {
+      mode: "preview",
+      backup: personal,
+    })
+  ).json();
+  assert.equal(typeof preview.revision, "number");
+
+  // Mutate workspace after preview
+  const loaded = await (await req("/api/board", userACookie)).json();
+  await req(
+    "/api/board",
+    userACookie,
+    {
+      owner: userAId,
+      eventId: loaded.board.events[0].id,
+      saved: !loaded.board.events[0].saved,
+    },
+    "PATCH",
+  );
+
+  // Applying with stale expectedRevision must return 409 Conflict
+  const staleRes = await req("/api/backup", userACookie, {
+    mode: "apply",
+    strategy: "merge",
+    expectedRevision: preview.revision,
+    backup: personal,
+  });
+  assert.equal(staleRes.status, 409);
+});
+
+test("Regular user personal category create/rename/remove persists independently", async () => {
+  const loadedA = await (await req("/api/board", userACookie)).json();
+  const evId = loadedA.board.events[1].id;
+
+  // Create & assign
+  assert.equal(
+    (
+      await req(
+        "/api/board",
+        userACookie,
+        { owner: userAId, eventId: evId, category: "Finals List" },
+        "PATCH",
+      )
+    ).status,
+    200,
+  );
+  // Rename
+  assert.equal(
+    (
+      await req(
+        "/api/board",
+        userACookie,
+        { owner: userAId, eventId: evId, category: "Priority Finals" },
+        "PATCH",
+      )
+    ).status,
+    200,
+  );
+  const checkA = await (await req("/api/board", userACookie)).json();
+  assert.equal(
+    checkA.board.events.find((e) => e.id === evId).category,
+    "Priority Finals",
+  );
+  // User B remains independent
+  const checkB = await (await req("/api/board", userBCookie)).json();
+  assert.notEqual(
+    checkB.board.events.find((e) => e.id === evId).category,
+    "Priority Finals",
+  );
+  // Remove
+  assert.equal(
+    (
+      await req(
+        "/api/board",
+        userACookie,
+        { owner: userAId, eventId: evId, category: "" },
+        "PATCH",
+      )
+    ).status,
+    200,
+  );
+  const clearedA = await (await req("/api/board", userACookie)).json();
+  assert.equal(clearedA.board.events.find((e) => e.id === evId).category, "");
+});
+
+test("Draft 30-day retention pruning and performance measurements", async () => {
+  // Seed an expired 40-day-old draft directly for User A
+  const oldTs = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString();
+  await db.query(
+    "INSERT INTO hackradar.boards(id, revision, payload) VALUES ($1, 1, $2) ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, revision = hackradar.boards.revision + 1",
+    [
+      "draft:" + userAId,
+      JSON.stringify({
+        "note:expired": {
+          scope: "note",
+          key: "expired",
+          data: { notes: "old" },
+          updatedAt: oldTs,
+        },
+      }),
+    ],
+  );
+  // Saving a fresh draft prunes expired entries
+  assert.equal(
+    (
+      await req(
+        "/api/drafts",
+        userACookie,
+        { scope: "note", key: "fresh", data: { notes: "current" } },
+        "PUT",
+      )
+    ).status,
+    200,
+  );
+  const draftsRes = await (await req("/api/drafts", userACookie)).json();
+  assert.equal(draftsRes.drafts["note:expired"], undefined);
+  assert.equal(draftsRes.drafts["note:fresh"].data.notes, "current");
+
+  // Performance measurements (actual bytes & timings)
+  const tBoard = performance.now();
+  const boardRes = await req("/api/board", userACookie);
+  const boardText = await boardRes.text();
+  const boardMs = (performance.now() - tBoard).toFixed(1);
+  const boardJson = JSON.parse(boardText);
+
+  const patchBody = JSON.stringify({
+    owner: userAId,
+    eventId: boardJson.board.events[0].id,
+    saved: true,
+  });
+  const tPatch = performance.now();
+  const patchRes = await req(
+    "/api/board",
+    userACookie,
+    JSON.parse(patchBody),
+    "PATCH",
+  );
+  const patchText = await patchRes.text();
+  const patchMs = (performance.now() - tPatch).toFixed(1);
+
+  const putBody = JSON.stringify({
+    owner: userAId,
+    revision: JSON.parse(patchText).revision,
+    board: boardJson.board,
+  });
+
+  const tBackupP = performance.now();
+  const bpText = await (
+    await req("/api/backup?scope=personal", userACookie)
+  ).text();
+  const bpMs = (performance.now() - tBackupP).toFixed(1);
+
+  const tBackupA = performance.now();
+  const baText = await (
+    await req("/api/backup?scope=admin", adminCookie)
+  ).text();
+  const baMs = (performance.now() - tBackupA).toFixed(1);
+
+  console.log(
+    `PERF_METRICS board_bytes=${boardText.length} board_ms=${boardMs} patch_req_bytes=${patchBody.length} patch_res_bytes=${patchText.length} patch_ms=${patchMs} full_put_req_bytes=${putBody.length} backup_personal_bytes=${bpText.length} backup_personal_ms=${bpMs} backup_admin_bytes=${baText.length} backup_admin_ms=${baMs}`,
+  );
+});

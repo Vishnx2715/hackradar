@@ -92,6 +92,11 @@ import { Directory, Switches, Discover, location, modes } from "./extras";
 import { calendarSlot, googleCalendarUrl } from "./calendar";
 import { TeamChat, eventChannelId } from "./chat";
 import { HubView } from "./hub";
+import {
+  clearDraftClientCache,
+  statusLabel,
+  useServerDraft,
+} from "./drafts";
 const uid = () => crypto.randomUUID();
 
 const fmt = (d: string, y = true) =>
@@ -823,6 +828,9 @@ export default function App() {
         report?: Report;
       };
       if (!data.owner) throw Error();
+      if (owner.current && owner.current !== data.owner) {
+        clearDraftClientCache();
+      }
       owner.current = data.owner;
       setAccountEmail(data.accountEmail);
       setIsAdmin(Boolean(data.isAdmin));
@@ -880,7 +888,7 @@ export default function App() {
   function show(m: string, eventId = id) {
     if (
       !isAdmin &&
-      ["add", "edit", "remove", "members", "restore"].includes(m)
+      ["add", "edit", "remove", "members"].includes(m)
     ) {
       setError("Only the administrator can make this change.");
       return;
@@ -955,7 +963,9 @@ export default function App() {
         setError(data.error || "Could not update bookmark. Please retry.");
         return;
       }
-      if (typeof data.revision === "number") rev.current = data.revision;
+      if (typeof data.revision === "number") {
+        rev.current = Math.max(rev.current, data.revision);
+      }
       setToast(nextSaved ? "Event saved" : "Removed from saved");
     } catch {
       if (metaSeq.current.get(e.id) !== seq) return;
@@ -1134,15 +1144,13 @@ export default function App() {
                     <Radio />
                     Feed activity
                   </button>
-                  {isAdmin && (
-                    <button
-                      onClick={() => show("restore")}
-                      disabled={!ready || editing}
-                    >
-                      <Upload />
-                      Restore data
-                    </button>
-                  )}
+                  <button
+                    onClick={() => show("restore")}
+                    disabled={!ready || editing}
+                  >
+                    <Upload />
+                    Restore data
+                  </button>
                   <button onClick={exportData} disabled={!ready}>
                     <Download />
                     Export data
@@ -1157,6 +1165,7 @@ export default function App() {
                           method: "POST",
                         });
                         if (!result.ok) throw Error();
+                        clearDraftClientCache();
                         window.location.replace("/login");
                       } catch {
                         setError("Could not revoke all sessions. Retry.");
@@ -1175,6 +1184,7 @@ export default function App() {
                           method: "POST",
                         });
                         if (!result.ok) throw Error();
+                        clearDraftClientCache();
                         if (typeof BroadcastChannel !== "undefined") {
                           const channel = new BroadcastChannel(
                             "hackradar-session",
@@ -1633,12 +1643,13 @@ export default function App() {
         ) : editing && current ? (
           <ProjectEditor
             key={id}
+            ownerId={owner.current}
             e={current}
             project={project}
             board={board}
             busy={busy}
             back={() => nav(2)}
-            save={(p) =>
+            save={(p, done) =>
               save(
                 {
                   ...board,
@@ -1648,7 +1659,10 @@ export default function App() {
                   ],
                 },
                 "Project saved",
-                () => nav(2),
+                () => {
+                  done?.();
+                  nav(2);
+                },
               )
             }
             remove={() => show("removeProject")}
@@ -1772,17 +1786,24 @@ export default function App() {
           )}
           {mode === "profile" && (
             <ProfileForm
+              ownerId={owner.current}
               original={profile}
               busy={busy}
-              save={(profile) => save({ ...board, profile }, "Profile updated")}
+              save={(profile, done) =>
+                save({ ...board, profile }, "Profile updated", done)
+              }
             >
               {alert}
             </ProfileForm>
           )}
           {mode === "restore" && (
             <Restore
-              busy={busy}
-              save={(b) => save(b, "Workspace restored", () => nav(0))}
+              isAdmin={isAdmin}
+              onRestored={async (msg) => {
+                setMode("");
+                setToast(msg);
+                await refresh();
+              }}
             >
               {alert}
             </Restore>
@@ -1913,6 +1934,31 @@ export default function App() {
                 </span>
               </div>
               <Details e={current} now={now} />
+              <PersonalMetaBox
+                ownerId={owner.current}
+                event={current}
+                categories={Array.from(
+                  new Set(records.map((x) => x.category).filter(Boolean)),
+                ).sort()}
+                onUpdated={(updated) => {
+                  if (typeof updated.revision === "number") {
+                    rev.current = Math.max(rev.current, updated.revision);
+                  }
+                  setBoard((prev) => ({
+                    ...prev,
+                    events: prev.events.map((x) =>
+                      x.id === current.id
+                        ? {
+                            ...x,
+                            category: updated.category ?? x.category,
+                            notes: updated.notes ?? x.notes,
+                          }
+                        : x,
+                    ),
+                  }));
+                  setToast("Personal details saved");
+                }}
+              />
               <div className="actions">
                 {isAdmin && (
                   <>
@@ -1972,11 +2018,12 @@ export default function App() {
           )}
           {(mode === "edit" || mode === "add") && (
             <EventEditor
+              ownerId={owner.current}
               original={current}
               events={records}
               busy={busy}
               cancel={close}
-              save={(e) =>
+              save={(e, done) =>
                 save(
                   {
                     ...board,
@@ -1993,6 +2040,7 @@ export default function App() {
                   },
                   current ? "Changes saved" : "Event added",
                   () => {
+                    done?.();
                     if (!current) {
                       nav(0);
                       setSort("Recently added");
@@ -2115,8 +2163,219 @@ export default function App() {
     </>
   );
 }
+function DraftBanner({
+  draft,
+}: {
+  draft: ReturnType<typeof useServerDraft<Record<string, unknown>>>;
+}) {
+  const label = statusLabel(draft.saveState, draft.lastSavedAt);
+  if (!draft.available && !label && !draft.errorMsg) return null;
+  return (
+    <div className="full" style={{ display: "grid", gap: 6, marginBottom: 8 }}>
+      {draft.available && (
+        <div
+          className="plannerHint"
+          role="status"
+          style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}
+        >
+          <span>
+            Unfinished draft found (
+            {new Date(draft.available.updatedAt).toLocaleString("en-IN", {
+              day: "numeric",
+              month: "short",
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: true,
+              timeZone: "Asia/Kolkata",
+            })}
+            ).
+          </span>
+          <span className="row" style={{ gap: 6 }}>
+            <button type="button" onClick={draft.restore}>
+              Restore draft
+            </button>
+            <button type="button" onClick={() => void draft.discard()}>
+              Discard
+            </button>
+          </span>
+        </div>
+      )}
+      {(label || draft.errorMsg) && (
+        <small
+          role="status"
+          className={
+            draft.saveState === "error" ||
+            draft.saveState === "conflict" ||
+            draft.saveState === "offline"
+              ? "warning"
+              : "teamMuted"
+          }
+          style={{ display: "inline-flex", alignItems: "center", gap: 8 }}
+        >
+          {draft.errorMsg || label}
+          {(draft.saveState === "error" ||
+            draft.saveState === "conflict" ||
+            draft.saveState === "offline") && (
+            <button type="button" className="link" onClick={draft.retry}>
+              Retry
+            </button>
+          )}
+        </small>
+      )}
+    </div>
+  );
+}
+
+function PersonalMetaBox({
+  ownerId,
+  event,
+  categories,
+  onUpdated,
+}: {
+  ownerId: string;
+  event: Hack;
+  categories: string[];
+  onUpdated: (res: {
+    revision?: number;
+    category?: string;
+    notes?: string;
+  }) => void;
+}) {
+  const [cat, setCat] = useState(event.category || "");
+  const [note, setNote] = useState(event.notes || "");
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    setCat(event.category || "");
+    setNote(event.notes || "");
+  }, [event.id, event.category, event.notes]);
+  const dirty =
+    cat !== (event.category || "") || note !== (event.notes || "");
+  const draft = useServerDraft<{ notes: string; category: string }>({
+    ownerId,
+    scope: "note",
+    key: event.id,
+    value: { notes: note, category: cat },
+    dirty,
+    onRestore: (d) => {
+      if (typeof d.notes === "string") setNote(d.notes);
+      if (typeof d.category === "string") setCat(d.category);
+    },
+  });
+  async function persist(nextCat: string, nextNote: string) {
+    setSaving(true);
+    setMsg("");
+    setErr("");
+    try {
+      const res = await fetch("/api/board", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          owner: ownerId,
+          eventId: event.id,
+          category: nextCat.trim(),
+          notes: nextNote,
+        }),
+      });
+      if (res.status === 401) {
+        window.location.replace("/login");
+        return;
+      }
+      const d = (await res.json().catch(() => ({}))) as {
+        revision?: number;
+        category?: string;
+        notes?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        setErr(d.error || "Could not save personal details.");
+        return;
+      }
+      await draft.clear();
+      onUpdated({
+        revision: d.revision,
+        category: nextCat.trim(),
+        notes: nextNote,
+      });
+      setMsg("Saved privately to your account.");
+    } catch {
+      setErr(
+        typeof navigator !== "undefined" && navigator.onLine === false
+          ? "Offline — changes not saved to server."
+          : "Network error. Please retry.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <div className="pad" style={{ borderTop: "1px solid var(--line)" }}>
+      <h3 style={{ marginTop: 0 }}>My category &amp; private notes</h3>
+      <DraftBanner
+        draft={
+          draft as unknown as ReturnType<
+            typeof useServerDraft<Record<string, unknown>>
+          >
+        }
+      />
+      <div className="formGrid">
+        <label className="full">
+          My category (private to you)
+          <div className="row" style={{ gap: 8 }}>
+            <input
+              list="my-categories-list"
+              maxLength={140}
+              placeholder="e.g. Top Priority, Weekend Build"
+              value={cat}
+              onChange={(ev) => setCat(ev.target.value)}
+            />
+            {cat && (
+              <button
+                type="button"
+                onClick={() => setCat("")}
+                title="Clear category"
+              >
+                Remove
+              </button>
+            )}
+          </div>
+          <datalist id="my-categories-list">
+            {categories.map((c) => (
+              <option key={c} value={c} />
+            ))}
+          </datalist>
+        </label>
+        <label className="full">
+          Personal notes (private to you)
+          <textarea
+            rows={3}
+            maxLength={20000}
+            placeholder="Your own notes, team prep ideas, or reminders…"
+            value={note}
+            onChange={(ev) => setNote(ev.target.value)}
+          />
+        </label>
+      </div>
+      <div className="row" style={{ marginTop: 8, gap: 8 }}>
+        <button
+          type="button"
+          className="primary"
+          disabled={saving || !dirty}
+          onClick={() => void persist(cat, note)}
+        >
+          {saving ? "Saving…" : "Save category & notes"}
+        </button>
+        {msg && <small className="ok">{msg}</small>}
+        {err && <small className="warning">{err}</small>}
+      </div>
+    </div>
+  );
+}
+
 type FormProps = { busy: boolean; children: React.ReactNode };
 function EventEditor({
+  ownerId,
   original,
   events,
   busy,
@@ -2124,14 +2383,28 @@ function EventEditor({
   save,
   children,
 }: FormProps & {
+  ownerId: string;
   original?: Hack;
   events: Hack[];
-  save: (e: Hack) => void;
+  save: (e: Hack, done?: () => void) => void;
   cancel: () => void;
 }) {
   const [e, set] = useState<Hack>(() => original || { ...blank, id: uid() }),
     [custom, add] = useState(""),
     [err, fail] = useState("");
+  const draft = useServerDraft<{ event: Hack; custom: string }>({
+    ownerId,
+    scope: "event",
+    key: original?.id || "new",
+    value: { event: e, custom },
+    dirty:
+      Boolean(custom) ||
+      JSON.stringify(e) !== JSON.stringify(original || { ...blank, id: e.id }),
+    onRestore: (d) => {
+      if (d.event) set({ ...e, ...d.event });
+      if (typeof d.custom === "string") add(d.custom);
+    },
+  });
   function update(p: Partial<Hack>) {
     set({ ...e, ...p });
     fail("");
@@ -2210,21 +2483,33 @@ function EventEditor({
           JSON.stringify(original[k as keyof Hack]) !==
             JSON.stringify(values[k as keyof Hack]),
       );
-    save({
-      ...values,
-      reviewed: nowIST(),
-      ...(personal
-        ? {
-            personal: true,
-            checked: nowIST().slice(0, 10),
-            openingTime: undefined,
-          }
-        : {}),
-    });
+    save(
+      {
+        ...values,
+        reviewed: nowIST(),
+        ...(personal
+          ? {
+              personal: true,
+              checked: nowIST().slice(0, 10),
+              openingTime: undefined,
+            }
+          : {}),
+      },
+      () => {
+        void draft.clear();
+      },
+    );
   }
   return (
     <form onSubmit={submit}>
       <div className="pad formGrid">
+        <DraftBanner
+          draft={
+            draft as unknown as ReturnType<
+              typeof useServerDraft<Record<string, unknown>>
+            >
+          }
+        />
         <div className="full hint">
           Only add details you can confirm. Leave optional fields blank when the
           organizer hasn’t published them.
@@ -2806,6 +3091,7 @@ function TeamForm({
   );
 }
 function ProjectEditor({
+  ownerId,
   project,
   e,
   board,
@@ -2815,30 +3101,53 @@ function ProjectEditor({
   remove,
   children,
 }: FormProps & {
+  ownerId: string;
   project?: Project;
   e: Hack;
   board: Board;
-  save: (p: Project) => void;
+  save: (p: Project, done?: () => void) => void;
   back: () => void;
   remove: () => void;
 }) {
-  const [p, set] = useState<Project>(
-    () =>
-      project || {
-        eventId: e.id,
-        title: "",
-        status: "Planning",
-        due: e.submission,
-        idea: "",
-        notes: "",
-        members: [],
-        tasks: [],
-      },
-  );
+  const initialProject: Project =
+    project || {
+      eventId: e.id,
+      title: "",
+      status: "Planning",
+      due: e.submission,
+      idea: "",
+      notes: "",
+      members: [],
+      tasks: [],
+    };
+  const [p, set] = useState<Project>(() => initialProject);
   function upd(v: Partial<Project>) {
     set({ ...p, ...v });
   }
   const [err, fail] = useState("");
+  const projectDirty = JSON.stringify(p) !== JSON.stringify(initialProject);
+  const projectDraft = useServerDraft<{ project: Project }>({
+    ownerId,
+    scope: "project",
+    key: e.id,
+    value: { project: p },
+    dirty: projectDirty,
+    onRestore: (d) => {
+      if (d.project) set(d.project);
+    },
+  });
+  const tasksDirty =
+    JSON.stringify(p.tasks) !== JSON.stringify(initialProject.tasks);
+  const taskDraft = useServerDraft<{ tasks: Project["tasks"] }>({
+    ownerId,
+    scope: "task",
+    key: e.id,
+    value: { tasks: p.tasks },
+    dirty: tasksDirty,
+    onRestore: (d) => {
+      if (Array.isArray(d.tasks)) set((prev) => ({ ...prev, tasks: d.tasks }));
+    },
+  });
   return (
     <form
       className="editor"
@@ -2848,9 +3157,19 @@ function ProjectEditor({
           return fail("Name each deliverable or remove unused rows.");
         if (p.members.some((m) => !m.name.trim()))
           return fail("Name each member or remove unused rows.");
-        save(p);
+        save(p, () => {
+          void projectDraft.clear();
+          void taskDraft.clear();
+        });
       }}
     >
+      <DraftBanner
+        draft={
+          projectDraft as unknown as ReturnType<
+            typeof useServerDraft<Record<string, unknown>>
+          >
+        }
+      />
       <div className="workspaceHead">
         <div>
           <div className="eyebrow">
@@ -2974,6 +3293,13 @@ function ProjectEditor({
                 {p.tasks.filter((t) => t.done).length}/{p.tasks.length}
               </span>
             </h2>
+            <DraftBanner
+              draft={
+                taskDraft as unknown as ReturnType<
+                  typeof useServerDraft<Record<string, unknown>>
+                >
+              }
+            />
             {p.tasks.map((t) => {
               function patch(v: Partial<typeof t>) {
                 upd({
@@ -3359,15 +3685,27 @@ function NotificationsModal({
   );
 }
 function ProfileForm({
+  ownerId,
   original,
   busy,
   save,
   children,
 }: FormProps & {
+  ownerId: string;
   original: Board["profile"];
-  save: (p: Board["profile"]) => void;
+  save: (p: Board["profile"], done?: () => void) => void;
 }) {
   const [profile, set] = useState(original);
+  const draft = useServerDraft<{ profile: Board["profile"] }>({
+    ownerId,
+    scope: "profile",
+    key: "me",
+    value: { profile },
+    dirty: JSON.stringify(profile) !== JSON.stringify(original),
+    onRestore: (d) => {
+      if (d.profile) set({ ...profile, ...d.profile });
+    },
+  });
   const [curPw, setCurPw] = useState("");
   const [newPw, setNewPw] = useState("");
   const [pwMsg, setPwMsg] = useState("");
@@ -3403,10 +3741,19 @@ function ProfileForm({
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        save(profile);
+        save(profile, () => {
+          void draft.clear();
+        });
       }}
     >
       <div className="pad formGrid">
+        <DraftBanner
+          draft={
+            draft as unknown as ReturnType<
+              typeof useServerDraft<Record<string, unknown>>
+            >
+          }
+        />
         <div className="full identityPreview">
           <span className="avatar">
             {profile.name
@@ -3570,60 +3917,220 @@ function ProfileForm({
   );
 }
 function Restore({
-  busy,
+  isAdmin,
   children,
-  save,
-}: FormProps & { save: (b: Board) => void }) {
-  const [board, set] = useState<Board>(),
-    [err, error] = useState("");
+  onRestored,
+}: {
+  isAdmin: boolean;
+  children: React.ReactNode;
+  onRestored: (message: string) => void | Promise<void>;
+}) {
+  type Preview = {
+    version: number;
+    scope: "personal" | "admin";
+    revision: number;
+    diff: {
+      add: { events: number; projects: number };
+      update: { events: number; projects: number };
+      skip: { events: number };
+      conflicts: string[];
+    };
+    invalid: string[];
+  };
+  const [rawBackup, setRawBackup] = useState<unknown>();
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [strategy, setStrategy] = useState<"merge" | "replace">("merge");
+  const [confirmReplace, setConfirmReplace] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState("");
+  const [ok, setOk] = useState("");
+
+  async function onFile(ev: React.ChangeEvent<HTMLInputElement>) {
+    setRawBackup(undefined);
+    setPreview(null);
+    setErr("");
+    setOk("");
+    setConfirmReplace(false);
+    const file = ev.target.files?.[0];
+    if (!file) return;
+    if (file.size > 1_400_000) {
+      setErr("Choose a HackRadar JSON export under 1.4 MB.");
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await file.text());
+    } catch {
+      setErr("Invalid JSON file.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await fetch("/api/backup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "preview", backup: parsed }),
+      });
+      if (res.status === 401) {
+        window.location.replace("/login");
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as Preview & {
+        error?: string;
+      };
+      if (!res.ok) {
+        setErr(data.error || "Could not preview backup.");
+        return;
+      }
+      setRawBackup(parsed);
+      setPreview(data);
+    } catch {
+      setErr("Network error while previewing backup.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function applyRestore(ev: React.FormEvent) {
+    ev.preventDefault();
+    if (!rawBackup || !preview) return;
+    if (strategy === "replace" && !confirmReplace) {
+      setErr("Check the confirmation box before replacing existing data.");
+      return;
+    }
+    setLoading(true);
+    setErr("");
+    setOk("");
+    try {
+      const res = await fetch("/api/backup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "apply",
+          strategy,
+          confirm: strategy === "replace" ? confirmReplace : false,
+          expectedRevision: preview.revision,
+          backup: rawBackup,
+        }),
+      });
+      if (res.status === 401) {
+        window.location.replace("/login");
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        strategy?: string;
+      };
+      if (!res.ok) {
+        setErr(data.error || "Restore failed.");
+        return;
+      }
+      setOk("Backup restored successfully.");
+      await onRestored(
+        strategy === "replace"
+          ? "Workspace replaced from backup"
+          : "Backup merged into workspace",
+      );
+    } catch {
+      setErr("Network error while restoring backup.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
   return (
-    <form
-      onSubmit={(ev) => {
-        ev.preventDefault();
-        if (board) save(board);
-      }}
-    >
-      <div className="pad">
-        <p>
-          Choose a HackRadar JSON export. Restoring replaces your current
-          workspace, including your profile, projects and directory. Export a
-          copy first if you want to keep them.
+    <form onSubmit={(ev) => void applyRestore(ev)}>
+      <div className="pad" style={{ display: "grid", gap: 12 }}>
+        <p style={{ margin: 0 }}>
+          Choose a HackRadar JSON export (v1 or v2). A preview runs on the
+          server before any changes are applied.{" "}
+          {isAdmin
+            ? "You can restore personal or admin backups."
+            : "Personal backups only — admin backups require administrator access."}
         </p>
         <input
           type="file"
           accept=".json,application/json"
-          onChange={async (ev) => {
-            set(undefined);
-            error("");
-            const file = ev.target.files?.[0];
-            if (!file) return;
-            try {
-              if (file.size > 1400000) throw Error();
-              const next = upgrade(schema.parse(JSON.parse(await file.text())));
-              set(next);
-            } catch {
-              error("Choose a valid HackRadar JSON export under 1.4 MB.");
-            }
-          }}
+          disabled={loading}
+          onChange={(ev) => void onFile(ev)}
         />
-        {err && <p role="alert">{err}</p>}
-        {board && (
-          <>
-            <p>
-              {board.events.filter(confirmed).length} verified events ·{" "}
-              {board.members.length} members · {board.projects.length} projects
-            </p>
-            <label className="check">
-              <input required type="checkbox" />
-              Replace the current workspace
+        {loading && !preview && (
+          <small className="teamMuted">Validating and previewing backup…</small>
+        )}
+        {err && (
+          <p role="alert" className="warning" style={{ margin: 0 }}>
+            {err}
+          </p>
+        )}
+        {ok && (
+          <p role="status" className="ok" style={{ margin: 0 }}>
+            {ok}
+          </p>
+        )}
+        {preview && (
+          <div className="teamAddBox" style={{ display: "grid", gap: 8 }}>
+            <strong>
+              Backup v{preview.version} · Scope: {preview.scope}
+            </strong>
+            <div className="row" style={{ gap: 12, flexWrap: "wrap" }}>
+              <span>
+                Add: {preview.diff.add.events} events,{" "}
+                {preview.diff.add.projects} projects
+              </span>
+              <span>
+                Update: {preview.diff.update.events} events,{" "}
+                {preview.diff.update.projects} projects
+              </span>
+              <span>Skipped: {preview.diff.skip.events}</span>
+              <span>Invalid: {preview.invalid.length}</span>
+            </div>
+            {preview.diff.conflicts.length > 0 && (
+              <small className="warning">
+                Conflicts detected ({preview.diff.conflicts.length}):{" "}
+                {preview.diff.conflicts.slice(0, 6).join(", ")}
+                {preview.diff.conflicts.length > 6 ? "…" : ""}
+              </small>
+            )}
+            <label>
+              Restore strategy
+              <select
+                value={strategy}
+                onChange={(ev) => {
+                  setStrategy(ev.target.value as "merge" | "replace");
+                  setConfirmReplace(false);
+                }}
+              >
+                <option value="merge">Merge (default — keep unrelated data)</option>
+                <option value="replace">Replace existing workspace scope</option>
+              </select>
             </label>
-          </>
+            {strategy === "replace" && (
+              <label className="check">
+                <input
+                  required
+                  type="checkbox"
+                  checked={confirmReplace}
+                  onChange={(ev) => setConfirmReplace(ev.target.checked)}
+                />
+                I confirm replacing my current workspace with this backup
+              </label>
+            )}
+          </div>
         )}
       </div>
       <div className="actions">
         {children}
-        <button className="primary" disabled={busy || !board}>
-          Restore workspace
+        <button
+          className="primary"
+          disabled={
+            loading || !preview || (strategy === "replace" && !confirmReplace)
+          }
+        >
+          {loading
+            ? "Restoring…"
+            : strategy === "replace"
+              ? "Replace workspace"
+              : "Merge backup"}
         </button>
       </div>
     </form>
