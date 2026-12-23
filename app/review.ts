@@ -3,6 +3,14 @@ import { canonical, duplicate, schema, type Hack, status } from "./data.js";
 import { starters } from "./catalog.js";
 import { type Cache } from "./feed.js";
 import { accept, safePost } from "./providers.js";
+import {
+  addEvidence,
+  createEvidence,
+  deriveEventStatus,
+  legacyVerificationRecord,
+  type EventVerificationRecord,
+} from "./verification.js";
+import { appendHistory, reconcileField } from "./conflicts.js";
 
 const changes = schema.shape.events.element
   .pick({
@@ -46,7 +54,16 @@ export function inventory(cache: Cache) {
 export function applyReview(cache: Cache, raw: unknown, now: string) {
   const input = review.safeParse(raw);
   if (!input.success) return;
-  const { id, link, fields } = input.data;
+  const rawFields =
+    raw && typeof raw === "object" && "fields" in raw && raw.fields && typeof raw.fields === "object"
+      ? (raw.fields as Record<string, unknown>)
+      : {};
+  // Zod v4 applies .default() inside .pick().partial(), so retain only fields explicitly provided.
+  const suppliedFields = Object.fromEntries(
+    Object.entries(input.data.fields).filter(([k]) => Object.hasOwn(rawFields, k)),
+  ) as typeof input.data.fields;
+  const { id, link } = input.data;
+  const fields = suppliedFields;
   const records = inventory(cache);
   const previous = records.find((e) => e.id === id && e.link === link);
   const source =
@@ -103,10 +120,55 @@ export function applyReview(cache: Cache, raw: unknown, now: string) {
           .join(", ")
           .slice(0, 300)
       : "Official page checked";
+  const evRecord: EventVerificationRecord = cache.verification?.[id] || {
+    ...legacyVerificationRecord(source, now),
+    legacy: false,
+  };
+  const evidence = createEvidence({
+    sourceId: "manual:review",
+    sourceUrl: source.source || link,
+    sourceAuthority: "MANUAL_REVIEW",
+    observedAt: now,
+    verifiedAt: now,
+    method: "reviewer-official-check",
+    fields: Object.keys(fields),
+    normalizedValues: fields as Record<string, unknown>,
+  });
+  evRecord.evidence = addEvidence(evRecord.evidence, evidence);
+  let nextHistory = cache.history || [];
+  for (const [k, v] of Object.entries(fields)) {
+    const rec = reconcileField({
+      eventId: id,
+      field: k,
+      existing: evRecord.fields[k],
+      candidateValue: v,
+      sourceUrl: source.source || link,
+      sourceAuthority: "MANUAL_REVIEW",
+      observedAt: now,
+      method: "reviewer-official-check",
+      evidenceRef: evidence.id,
+      explicitSupersede: true,
+    });
+    evRecord.fields[k] = rec.nextField;
+    if (rec.historyEntry) {
+      nextHistory = appendHistory(nextHistory, rec.historyEntry);
+    }
+  }
+  evRecord.eventStatus = deriveEventStatus(evRecord);
+  evRecord.availability = "AVAILABLE";
+  evRecord.linkStatus = "VERIFIED";
+  evRecord.updatedAt = now;
+  evRecord.legacy = false;
+
   const next: Cache = {
     ...cache,
     events: [e, ...cache.events.filter((x) => x.id !== id)],
     pending: cache.pending?.filter((x) => x.id !== id),
+    verification: {
+      ...(cache.verification || {}),
+      [id]: evRecord,
+    },
+    history: nextHistory,
     report: {
       ...report,
       // Individual reviews never reset the 12-hour source refresh clock.

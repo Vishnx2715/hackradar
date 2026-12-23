@@ -397,6 +397,26 @@ function Details({ e, now }: { e: Hack; now: string }) {
           </a>
         </div>
       )}
+      {(!e.fees || !e.team || (!e.deadline && e.submission)) && (
+        <div
+          className="plannerHint"
+          style={{ marginBottom: 12, fontSize: 13 }}
+          role="note"
+        >
+          <ShieldQuestion />
+          <span>
+            {[
+              !e.fees && "Registration fee unavailable (not assumed Free).",
+              !e.team && "Team size has not been published.",
+              !e.deadline &&
+                e.submission &&
+                "Submission deadline published. Registration deadline unknown.",
+            ]
+              .filter(Boolean)
+              .join(" ")}
+          </span>
+        </div>
+      )}
       <dl>
         {fields(e, now).map(([k, v]) => (
           <div key={k}>

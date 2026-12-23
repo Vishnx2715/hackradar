@@ -1,6 +1,8 @@
 import { limitedText } from "./body.js";
 import { starters } from "./catalog.js";
 import { canonical, duplicate, type Hack, status } from "./data.js";
+import type { EventVerificationRecord } from "./verification.js";
+import type { VerificationHistoryEntry } from "./conflicts.js";
 import {
   classifyFailure,
   computeBackoffMs,
@@ -77,6 +79,8 @@ export type Cache = {
   hashes: Record<string, string>;
   offset: number;
   pending?: Hack[];
+  verification?: Record<string, EventVerificationRecord>;
+  history?: VerificationHistoryEntry[];
 };
 export const emptyCache: Cache = {
   report: {
@@ -499,6 +503,8 @@ export async function collect(
     events: [...events.values()],
     hashes,
     offset: previous.offset + follow.length,
+    verification: previous.verification,
+    history: previous.history,
     pending: [
       ...new Map(
         [...queue, ...(previous.pending || [])]
