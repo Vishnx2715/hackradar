@@ -89,3 +89,74 @@ export function googleCalendarUrl(e: Hack): string | null {
   if (loc) params.set("location", loc);
   return `https://calendar.google.com/calendar/render?${params.toString()}`;
 }
+
+export type CalendarMilestone = CalendarSlot & {
+  uid: string;
+  kind: "registration_deadline" | "submission_deadline" | "event_start" | "event_end";
+};
+
+function buildSlot(
+  kind: CalendarMilestone["kind"],
+  eventId: string,
+  label: string,
+  date: string,
+  time = "",
+): CalendarMilestone | null {
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const uid = `${eventId}:${kind}:${date}`;
+  if (!time) {
+    const compact = date.replace(/-/g, "");
+    return {
+      uid,
+      kind,
+      label,
+      date,
+      time: "",
+      allDay: true,
+      startUtc: compact,
+      endUtc: nextDay(date),
+    };
+  }
+  const startMs = Date.parse(`${date}T${time}:00+05:30`);
+  if (!Number.isFinite(startMs)) return null;
+  return {
+    uid,
+    kind,
+    label,
+    date,
+    time,
+    allDay: false,
+    startUtc: toIcsUtc(startMs),
+    endUtc: toIcsUtc(startMs + 60 * 60 * 1000),
+  };
+}
+
+export function calendarMilestones(e: Hack): CalendarMilestone[] {
+  return [
+    e.deadline
+      ? buildSlot("registration_deadline", e.id, "Registration deadline", e.deadline, e.time)
+      : null,
+    e.submission
+      ? buildSlot("submission_deadline", e.id, "Submission deadline", e.submission, e.submissionTime)
+      : null,
+    e.start ? buildSlot("event_start", e.id, "Event starts", e.start) : null,
+    e.end && e.end !== e.start
+      ? buildSlot("event_end", e.id, "Event ends", e.end)
+      : null,
+  ].filter((x): x is CalendarMilestone => x !== null);
+}
+
+export function googleCalendarMilestoneUrl(
+  e: Hack,
+  milestone: CalendarMilestone,
+): string {
+  const params = new URLSearchParams({
+    action: "TEMPLATE",
+    text: eventSummary(e, milestone),
+    dates: `${milestone.startUtc}/${milestone.endUtc}`,
+    details: eventDescription(e, milestone),
+  });
+  const loc = eventLocation(e);
+  if (loc) params.set("location", loc);
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+}

@@ -167,12 +167,26 @@ export function reconcileField(input: ReconciliationInput): ReconciliationResult
   }
 
   // Case B: Higher authority, explicit organizer extension/reviewer supersession,
-  // OR the exact same authoritative source URL updating its own published value.
+  // OR the exact same authoritative source URL updating its own published value
+  // (never allowing a stale earlier deadline to silently replace a newer verified extension
+  // when publication timestamp metadata indicates an older observation).
+  const isDeadlineField = field === "deadline" || field === "submission";
+  const prevMs =
+    isDeadlineField && /^\d{4}-\d{2}-\d{2}$/.test(String(existing.value))
+      ? Date.parse(String(existing.value))
+      : NaN;
+  const candMs =
+    isDeadlineField && /^\d{4}-\d{2}-\d{2}$/.test(String(candidateValue))
+      ? Date.parse(String(candidateValue))
+      : NaN;
+  const isEarlierDeadline =
+    Number.isFinite(prevMs) && Number.isFinite(candMs) && candMs < prevMs;
   const sameSourceUpdate =
     Boolean(existing.sourceUrl) &&
     existing.sourceUrl === sourceUrl &&
     candRank === prevRank &&
-    sourceAuthority !== "DISCOVERY_DIRECTORY";
+    sourceAuthority !== "DISCOVERY_DIRECTORY" &&
+    !isEarlierDeadline;
   if (explicitSupersede || candRank > prevRank || sameSourceUpdate) {
     return {
       accepted: true,
