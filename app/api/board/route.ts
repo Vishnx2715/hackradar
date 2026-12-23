@@ -511,6 +511,29 @@ export async function PUT(req: Request) {
     }
   }
 
+  // Check sharedRevision BEFORE writing personal board so a shared conflict
+  // never leaves a partial personal revision bump behind.
+  const willTouchShared =
+    (canEditCatalog && (!sameEvents || !sameMuted)) ||
+    (canEditTeam && !sameMembers);
+  const observedSharedRev =
+    typeof (input as { sharedRevision?: unknown }).sharedRevision === "number"
+      ? (input as { sharedRevision: number }).sharedRevision
+      : lastSharedByUser.get(user.id);
+  if (
+    willTouchShared &&
+    typeof observedSharedRev === "number" &&
+    sharedRes.revision !== observedSharedRev
+  ) {
+    return reply(
+      {
+        error:
+          "Shared workspace was updated by another administrator. Reload before saving.",
+      },
+      409,
+    );
+  }
+
   // Keep shared members isolated out of personal rows for non-team members.
   const storedPayload: Board = {
     ...result.data,
@@ -546,17 +569,13 @@ export async function PUT(req: Request) {
     );
   }
 
+  let nextSharedRev = sharedRes.revision;
   if (canEditCatalog || canEditTeam) {
     const curSharedRes = await readShared();
-    const observedSharedRev =
-      typeof (input as { sharedRevision?: unknown }).sharedRevision === "number"
-        ? (input as { sharedRevision: number }).sharedRevision
-        : lastSharedByUser.get(user.id);
     if (
+      willTouchShared &&
       typeof observedSharedRev === "number" &&
-      curSharedRes.revision !== observedSharedRev &&
-      ((canEditCatalog && (!sameEvents || !sameMuted)) ||
-        (canEditTeam && !sameMembers))
+      curSharedRes.revision !== observedSharedRev
     ) {
       return reply(
         {
@@ -594,14 +613,24 @@ export async function PUT(req: Request) {
       for (const eid of baseById.keys()) {
         if (!nextById.has(eid)) removed.add(eid);
       }
+      const patchedIds = new Set<string>();
       mergedEvents = curEvents
         .filter((ev) => !removed.has(ev.id))
         .map((ev) => {
           const patch = patches.get(ev.id);
-          return patch
-            ? ({ ...ev, ...patch } as (typeof result.data.events)[number])
-            : ev;
+          if (patch) {
+            patchedIds.add(ev.id);
+            return { ...ev, ...patch } as (typeof result.data.events)[number];
+          }
+          return ev;
         });
+      // Upsert repaired starters that were edited even if absent from legacy shared-workspace-v1.
+      for (const [eid] of patches) {
+        if (!patchedIds.has(eid)) {
+          const full = result.data.events.find((x) => x.id === eid);
+          if (full) mergedEvents.push(full);
+        }
+      }
       for (const addEv of added) {
         if (!mergedEvents.some((ev) => ev.id === addEv.id)) {
           mergedEvents.unshift(addEv);
@@ -629,8 +658,9 @@ export async function PUT(req: Request) {
         409,
       );
     }
-    lastSharedByUser.set(user.id, curSharedRes.revision + 1);
+    nextSharedRev = curSharedRes.revision + 1;
+    lastSharedByUser.set(user.id, nextSharedRev);
   }
 
-  return reply({ revision: next.revision });
+  return reply({ revision: next.revision, sharedRevision: nextSharedRev });
 }

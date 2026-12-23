@@ -1100,6 +1100,7 @@ export default function App() {
       const data = (await res.json()) as {
         board: Board;
         revision: number;
+        sharedRevision?: number;
         error?: string;
       };
       if (!res.ok) {
@@ -1107,6 +1108,9 @@ export default function App() {
         return;
       }
       rev.current = data.revision;
+      if (typeof data.sharedRevision === "number") {
+        sharedRev.current = data.sharedRevision;
+      }
       setBoard(mergeFeed(next, recent.current));
       setMode("");
       setToast(message);

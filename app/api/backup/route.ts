@@ -13,7 +13,28 @@ import {
 } from "../../permissions.js";
 import { initial, schema } from "../../data.js";
 import type { Board } from "../../data.js";
-import { initialCatalog, upgrade } from "../../catalog.js";
+import { initialCatalog, repairCatalog, upgrade } from "../../catalog.js";
+
+const lastPreviewStores = new Map<string, Record<string, number>>();
+
+async function snapshotAdminStoreRevisions(
+  db: ReturnType<typeof getDb>,
+): Promise<Record<string, number>> {
+  const [chatRows, hubRows] = await Promise.all([
+    db
+      .select({ id: boards.id, revision: boards.revision })
+      .from(boards)
+      .where(like(boards.id, "chat:%")),
+    db
+      .select({ id: boards.id, revision: boards.revision })
+      .from(boards)
+      .where(eq(boards.id, "hub-v1")),
+  ]);
+  const map: Record<string, number> = {};
+  for (const r of chatRows) map[r.id] = r.revision;
+  for (const r of hubRows) map[r.id] = r.revision;
+  return map;
+}
 
 const APP_VERSION = pkg.version;
 const EXCLUDED_FIELDS = [
@@ -157,12 +178,15 @@ export async function GET(req: Request) {
 
   const exportedBoard: Board =
     requestedScope === "admin" && sharedRow
-      ? {
-          ...personalBoard,
-          events: (JSON.parse(sharedRow.payload) as Board).events,
-          members: (JSON.parse(sharedRow.payload) as Board).members,
-          muted: (JSON.parse(sharedRow.payload) as Board).muted,
-        }
+      ? repairCatalog(
+          {
+            ...personalBoard,
+            events: (JSON.parse(sharedRow.payload) as Board).events,
+            members: (JSON.parse(sharedRow.payload) as Board).members,
+            muted: (JSON.parse(sharedRow.payload) as Board).muted,
+          },
+          (JSON.parse(sharedRow.payload) as Board).muted,
+        )
       : { ...personalBoard, members: isTeam ? personalBoard.members : [] };
 
   const chats: Record<string, unknown[]> = {};
@@ -262,11 +286,19 @@ export async function POST(req: Request) {
   const diff = diffBoards(currentBoard, parsedBackup.board);
 
   if (parsedReq.data.mode === "preview") {
+    const storeRevisions =
+      parsedBackup.scope === "admin" && admin
+        ? await snapshotAdminStoreRevisions(db)
+        : undefined;
+    if (storeRevisions) {
+      lastPreviewStores.set(user.id, storeRevisions);
+    }
     return reply({
       mode: "preview",
       version: parsedBackup.version,
       scope: parsedBackup.scope,
       revision: existingRow?.revision || 0,
+      ...(storeRevisions ? { storeRevisions } : {}),
       diff,
       invalid: [],
     });
@@ -280,6 +312,24 @@ export async function POST(req: Request) {
       409,
       "Workspace changed since preview. Run preview again before restoring.",
     );
+  }
+  if (parsedBackup.scope === "admin" && admin) {
+    const expectedStores = lastPreviewStores.get(user.id);
+    if (expectedStores) {
+      const currentStores = await snapshotAdminStoreRevisions(db);
+      const keys = new Set([
+        ...Object.keys(expectedStores),
+        ...Object.keys(currentStores),
+      ]);
+      for (const k of keys) {
+        if ((expectedStores[k] || 0) !== (currentStores[k] || 0)) {
+          return problem(
+            409,
+            "Chat or hub records changed since preview. Run preview again before restoring.",
+          );
+        }
+      }
+    }
   }
 
   if (parsedReq.data.strategy === "replace" && !parsedReq.data.confirm) {
