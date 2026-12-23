@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { z } from "zod";
 import { and, eq, like } from "drizzle-orm";
 import pkg from "../../../package.json" with { type: "json" };
@@ -15,47 +16,36 @@ import { initial, schema } from "../../data.js";
 import type { Board } from "../../data.js";
 import { initialCatalog, repairCatalog, upgrade } from "../../catalog.js";
 
-// Database-backed preview store revisions (safe across serverless instances).
-const previewKey = (userId: string) => "backup-preview:" + userId;
+// Independent per-preview server record (safe across tabs & serverless instances).
+const PREVIEW_TTL_MS = 15 * 60 * 1000;
+const previewKey = (previewId: string) => "backup-preview:" + previewId;
 
-async function readSavedPreviewStores(
-  db: ReturnType<typeof getDb>,
-  userId: string,
-): Promise<Record<string, number> | undefined> {
-  const [row] = await db
-    .select({ payload: boards.payload })
-    .from(boards)
-    .where(eq(boards.id, previewKey(userId)));
-  if (!row) return undefined;
-  try {
-    return JSON.parse(row.payload) as Record<string, number>;
-  } catch {
-    return undefined;
-  }
-}
+type SavedPreview = {
+  userId: string;
+  scope: "personal" | "admin";
+  strategy: "merge" | "replace";
+  backupHash: string;
+  revision: number;
+  storeRevisions: Record<string, number>;
+  expiresAt: number;
+};
 
-async function savePreviewStores(
+const hashBackup = (raw: unknown) =>
+  crypto.createHash("sha256").update(JSON.stringify(raw)).digest("hex");
+
+async function savePreviewRecord(
   db: ReturnType<typeof getDb>,
-  userId: string,
-  map: Record<string, number>,
+  previewId: string,
+  record: SavedPreview,
 ) {
-  const id = previewKey(userId);
-  const payload = JSON.stringify(map);
-  const [existing] = await db
-    .select({ revision: boards.revision })
-    .from(boards)
-    .where(eq(boards.id, id));
-  if (!existing) {
-    await db
-      .insert(boards)
-      .values({ id, revision: 1, payload })
-      .onConflictDoNothing();
-  } else {
-    await db
-      .update(boards)
-      .set({ revision: existing.revision + 1, payload })
-      .where(eq(boards.id, id));
-  }
+  await db
+    .insert(boards)
+    .values({
+      id: previewKey(previewId),
+      revision: 1,
+      payload: JSON.stringify(record),
+    })
+    .onConflictDoNothing();
 }
 
 async function snapshotAdminStoreRevisions(
@@ -105,6 +95,7 @@ const restoreReqSchema = z
     strategy: z.enum(["merge", "replace"]).optional().default("merge"),
     confirm: z.boolean().optional().default(false),
     expectedRevision: z.number().int().min(0).optional(),
+    previewId: z.string().min(1).max(140).optional(),
     storeRevisions: z.record(z.string(), z.number().int().min(0)).optional(),
     backup: z.unknown(),
   })
@@ -331,16 +322,24 @@ export async function POST(req: Request) {
     const storeRevisions =
       parsedBackup.scope === "admin" && admin
         ? await snapshotAdminStoreRevisions(db)
-        : undefined;
-    if (storeRevisions) {
-      await savePreviewStores(db, user.id, storeRevisions);
-    }
+        : {};
+    const previewId = crypto.randomUUID();
+    await savePreviewRecord(db, previewId, {
+      userId: user.id,
+      scope: parsedBackup.scope,
+      strategy: parsedReq.data.strategy,
+      backupHash: hashBackup(parsedReq.data.backup),
+      revision: existingRow?.revision || 0,
+      storeRevisions,
+      expiresAt: Date.now() + PREVIEW_TTL_MS,
+    });
     return reply({
       mode: "preview",
+      previewId,
       version: parsedBackup.version,
       scope: parsedBackup.scope,
       revision: existingRow?.revision || 0,
-      ...(storeRevisions ? { storeRevisions } : {}),
+      ...(parsedBackup.scope === "admin" && admin ? { storeRevisions } : {}),
       diff,
       invalid: [],
     });
@@ -385,29 +384,60 @@ export async function POST(req: Request) {
     return problem(413, "Restored workspace exceeds 1.4 MB limit.");
   }
 
-  const expectedStores =
-    parsedReq.data.storeRevisions ??
-    (parsedBackup.scope === "admin" && admin
-      ? await readSavedPreviewStores(db, user.id)
-      : undefined);
+  // Never accept caller-supplied storeRevisions as authoritative; validate the
+  // independent server-stored preview record inside the transaction.
+  if (!parsedReq.data.previewId) {
+    return problem(
+      409,
+      "Backup preview is required. Run preview before applying restore.",
+    );
+  }
+  const incomingHash = hashBackup(parsedReq.data.backup);
 
   // Genuine atomic multi-store transaction: any revision conflict or DB error
   // rolls back personal board, chat, and hub restores together.
   const txResult = await db.transaction(async (tx) => {
+    const [pvRow] = await tx
+      .select()
+      .from(boards)
+      .where(eq(boards.id, previewKey(parsedReq.data.previewId!)));
+    if (!pvRow) {
+      return { conflict: "Backup preview not found or already used." };
+    }
+    let pv: SavedPreview;
+    try {
+      pv = JSON.parse(pvRow.payload) as SavedPreview;
+    } catch {
+      return { conflict: "Invalid backup preview record." };
+    }
+    if (
+      pv.expiresAt <= Date.now() ||
+      pv.userId !== user.id ||
+      pv.scope !== parsedBackup.scope ||
+      pv.strategy !== parsedReq.data.strategy ||
+      pv.backupHash !== incomingHash
+    ) {
+      return {
+        conflict:
+          "Backup preview expired or does not match request. Run preview again.",
+      };
+    }
+
     const [curUserRow] = await tx
       .select()
       .from(boards)
       .where(eq(boards.id, key));
     if (
-      typeof parsedReq.data.expectedRevision === "number" &&
-      parsedReq.data.expectedRevision !== (curUserRow?.revision || 0)
+      pv.revision !== (curUserRow?.revision || 0) ||
+      (typeof parsedReq.data.expectedRevision === "number" &&
+        parsedReq.data.expectedRevision !== (curUserRow?.revision || 0))
     ) {
       return {
         conflict:
           "Workspace changed since preview. Run preview again before restoring.",
       };
     }
-    if (parsedBackup.scope === "admin" && admin && expectedStores) {
+    if (parsedBackup.scope === "admin" && admin) {
       const [chatRows, hubRows] = await Promise.all([
         tx
           .select({ id: boards.id, revision: boards.revision })
@@ -422,11 +452,11 @@ export async function POST(req: Request) {
       for (const r of chatRows) currentStores[r.id] = r.revision;
       for (const r of hubRows) currentStores[r.id] = r.revision;
       const keys = new Set([
-        ...Object.keys(expectedStores),
+        ...Object.keys(pv.storeRevisions),
         ...Object.keys(currentStores),
       ]);
       for (const k of keys) {
-        if ((expectedStores[k] || 0) !== (currentStores[k] || 0)) {
+        if ((pv.storeRevisions[k] || 0) !== (currentStores[k] || 0)) {
           return {
             conflict:
               "Chat or hub records changed since preview. Run preview again before restoring.",
@@ -434,6 +464,11 @@ export async function POST(req: Request) {
         }
       }
     }
+
+    // Consume previewId inside the transaction so it cannot be replayed.
+    await tx
+      .delete(boards)
+      .where(eq(boards.id, previewKey(parsedReq.data.previewId!)));
 
     const nextRev = (curUserRow?.revision || 0) + 1;
     const saved = !curUserRow

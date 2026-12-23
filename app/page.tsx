@@ -4179,6 +4179,7 @@ function Restore({
   onRestored: (message: string) => void | Promise<void>;
 }) {
   type Preview = {
+    previewId: string;
     version: number;
     scope: "personal" | "admin";
     revision: number;
@@ -4222,7 +4223,11 @@ function Restore({
       const res = await fetch("/api/backup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: "preview", backup: parsed }),
+        body: JSON.stringify({
+          mode: "preview",
+          strategy,
+          backup: parsed,
+        }),
       });
       if (res.status === 401) {
         window.location.replace("/login");
@@ -4263,6 +4268,7 @@ function Restore({
           strategy,
           confirm: strategy === "replace" ? confirmReplace : false,
           expectedRevision: preview.revision,
+          previewId: preview.previewId,
           backup: rawBackup,
         }),
       });

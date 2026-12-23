@@ -81,7 +81,9 @@ test("Poll, deduplicate, change a cutoff, preserve private state, remember delet
     if (url === listing.url) return text;
     throw Error();
   };
-  const first = await collect(emptyCache, now, reader(html));
+  const first = await collect(emptyCache, now, reader(html), {
+    nowMs: Date.parse(now + ":00+05:30"),
+  });
   assert.equal(first.report.added, 1);
   let b = mergeFeed(upgrade(initial), first.events);
   assert.ok(!hasDuplicate(b.events));
@@ -96,6 +98,7 @@ test("Poll, deduplicate, change a cutoff, preserve private state, remember delet
     first,
     "2026-12-19T12:00",
     reader(html.replace("Dec 26", "Dec 28")),
+    { nowMs: Date.parse("2026-12-19T12:00:00+05:30") },
   );
   b = mergeFeed(b, second.events);
   assert.equal(b.events[0].submission, "2026-12-29");

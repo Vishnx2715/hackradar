@@ -61,7 +61,7 @@ test("New chat after preview prevents stale replace",async()=>{
  const backup=await get(), req={mode:"preview",backup,strategy:"replace"};
  const pv=await(await request("backup",admin,req)).json();
  await putFixture("chat:team",{messages:[{id:"1",text:"old"},{id:"2",text:"new"}]});
- const res=await request("backup",admin,{...req,mode:"apply",expectedRevision:pv.revision,confirm:true});
+ const res=await request("backup",admin,{...req,mode:"apply",expectedRevision:pv.revision,previewId:pv.previewId,confirm:true});
  assert.deepEqual([res.status,(await get()).chats.team.map(m=>m.id)],[409,["1","2"]]);
 });
 test("Editing repaired starter survives reload on legacy shared board",async()=>{

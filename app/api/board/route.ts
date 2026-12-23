@@ -553,11 +553,22 @@ export async function PUT(req: Request) {
   const willTouchShared =
     (canEditCatalog && (!sameEvents || !sameMuted)) ||
     (canEditTeam && !sameMembers);
-  // Genuine atomic transaction wrapping personal + shared writes (zero partial persistence).
+  // Require explicit sharedRevision on shared writes; never substitute a later read
+  // by another tab of the same account.
   const observedSharedRev =
     typeof (input as { sharedRevision?: unknown }).sharedRevision === "number"
       ? (input as { sharedRevision: number }).sharedRevision
-      : await readSeenShared(db, user.id);
+      : undefined;
+
+  if (willTouchShared && typeof observedSharedRev !== "number") {
+    return reply(
+      {
+        error:
+          "Shared workspace revision is required. Reload before saving shared changes.",
+      },
+      409,
+    );
+  }
 
   // Keep shared members isolated out of personal rows for non-team members.
   const storedPayload: Board = {
@@ -614,7 +625,7 @@ export async function PUT(req: Request) {
     }
 
     let nextSharedRev = curSharedRev;
-    if (canEditCatalog || canEditTeam) {
+    if (willTouchShared) {
       const baseById = new Map(
         baseline.events.map((ev) => [ev.id, stripPersonal(ev)]),
       );

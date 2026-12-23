@@ -102,14 +102,14 @@ test("An advertised restorable team chat survives an admin backup round trip",as
   await putFixture("chat:team",{messages:[]});
   const req={mode:"preview",backup,strategy:"replace"};
   const pv=await(await request("backup",admin,req)).json();
-  const apply=await request("backup",admin,{...req,mode:"apply",expectedRevision:pv.revision,confirm:true});
+  const apply=await request("backup",admin,{...req,mode:"apply",expectedRevision:pv.revision,previewId:pv.previewId,confirm:true});
   assert.equal(apply.status,200);
   assert.equal((await get()).counts.chatMessages,1);
 });
 test("Two admin edits based on same snapshot preserve independent shared changes",async()=>{
   const another=await createLocalAdmin("LocalTwo");
   const x=await load(admin), y=await load(another);
-  const edit=(cookie,data)=>request("board",cookie,{owner:data.owner,revision:data.revision,board:data.board},"PUT");
+  const edit=(cookie,data)=>request("board",cookie,{owner:data.owner,revision:data.revision,sharedRevision:data.sharedRevision,board:data.board},"PUT");
   x.board.events.find(e=>e.id==="sprint").prizes="Fixture Prize";
   y.board.events.find(e=>e.id==="defy").fees="Fixture Fee";
   assert.equal((await edit(admin,x)).status,200);

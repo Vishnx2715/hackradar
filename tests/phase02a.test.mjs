@@ -315,6 +315,7 @@ test("Scoped backup/export uses real package version, excludes secrets, and enfo
         mode: "apply",
         strategy: "merge",
         confirm: true,
+        previewId: preview.previewId,
         backup: personal,
       })
     ).status,
@@ -352,6 +353,7 @@ test("Restore preview returns revision and rejects stale expectedRevision with H
     mode: "apply",
     strategy: "merge",
     expectedRevision: preview.revision,
+    previewId: preview.previewId,
     backup: personal,
   });
   assert.equal(staleRes.status, 409);

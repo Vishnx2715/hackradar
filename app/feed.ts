@@ -405,6 +405,21 @@ export async function collect(
           ? "devfolio:verify"
           : "organizer:verify";
       const src = getSource(srcId, "verify");
+      const prevSrc = prevSources[srcId];
+      // Enforce per-source verification cooldown BEFORE making any network request.
+      if (
+        prevSrc?.nextEligibleAt &&
+        nowMs < prevSrc.nextEligibleAt
+      ) {
+        report.deferred = (report.deferred || 0) + 1;
+        src.deferredCount++;
+        src.nextEligibleAt = prevSrc.nextEligibleAt;
+        src.consecutiveFailures = prevSrc.consecutiveFailures;
+        src.lastFailureAt = prevSrc.lastFailureAt;
+        src.lastFailureReason = prevSrc.lastFailureReason;
+        src.lastFailureKind = prevSrc.lastFailureKind;
+        continue;
+      }
       if (Date.now() - started > budgetMs) {
         report.deferred = (report.deferred || 0) + 1;
         src.deferredCount++;
@@ -675,6 +690,13 @@ export async function collect(
   // Finalize per-source retry eligibility & failure counters.
   for (const src of Object.values(sources)) {
     if (src.sourceId === "devpost:discovery") continue;
+    const prevSrc = prevSources[src.sourceId];
+    if (src.attemptedCount === 0 && src.deferredCount > 0 && prevSrc?.nextEligibleAt && nowMs < prevSrc.nextEligibleAt) {
+      // Source stayed on cooldown (no requests sent) — preserve its cooldown unchanged.
+      src.nextEligibleAt = prevSrc.nextEligibleAt;
+      src.consecutiveFailures = prevSrc.consecutiveFailures;
+      continue;
+    }
     if (src.failedCount === 0 && src.deferredCount === 0) {
       if (src.successfulCount > 0) {
         src.consecutiveFailures = 0;

@@ -75,13 +75,13 @@ test("Atomic backup restore rolls back cleanly on concurrent chat change (DB-bac
     ],
   });
 
-  // Apply using explicit storeRevisions (simulating a different serverless instance)
+  // Apply using previewId (independent server record, safe across serverless instances)
   const applyRes = await req("/api/backup", adminCookie, {
     mode: "apply",
     strategy: "replace",
     confirm: true,
     expectedRevision: preview.revision,
-    storeRevisions: preview.storeRevisions,
+    previewId: preview.previewId,
     backup,
   });
   assert.equal(applyRes.status, 409);

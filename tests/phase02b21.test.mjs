@@ -53,11 +53,16 @@ after(async () => {
 
 test("End-to-end automatic verification pipeline: collect -> persist -> /api/board summary -> /api/discover detail", async () => {
   const t0 = performance.now();
-  const first = await collect(emptyCache, "2026-12-23T10:00", async (url) => {
-    if (url.includes("/api/")) return JSON.stringify({ hackathons: [listing] });
-    if (url === listing.url) return html1;
-    throw new Error("HTTP 503");
-  });
+  const first = await collect(
+    emptyCache,
+    "2026-12-23T10:00",
+    async (url) => {
+      if (url.includes("/api/")) return JSON.stringify({ hackathons: [listing] });
+      if (url === listing.url) return html1;
+      throw new Error("HTTP 503");
+    },
+    { nowMs: Date.parse("2026-12-23T10:00:00+05:30") },
+  );
   const collectMs = (performance.now() - t0).toFixed(1);
 
   const ev = first.events.find((e) => e.link === listing.url);
@@ -110,11 +115,16 @@ test("End-to-end automatic verification pipeline: collect -> persist -> /api/boa
   assert.ok(detailJson.verificationDetail.evidence.length >= 1);
 
   // Repeated identical refresh creates NO duplicate evidence or history
-  const identical = await collect(first, "2026-12-23T12:00", async (url) => {
-    if (url.includes("/api/")) return JSON.stringify({ hackathons: [listing] });
-    if (url === listing.url) return html1;
-    throw new Error("HTTP 503");
-  });
+  const identical = await collect(
+    first,
+    "2026-12-24T10:00",
+    async (url) => {
+      if (url.includes("/api/")) return JSON.stringify({ hackathons: [listing] });
+      if (url === listing.url) return html1;
+      throw new Error("HTTP 503");
+    },
+    { nowMs: Date.parse("2026-12-24T10:00:00+05:30") },
+  );
   assert.equal(
     identical.verification[ev.id].evidence.length,
     first.verification[ev.id].evidence.length,
@@ -125,11 +135,16 @@ test("End-to-end automatic verification pipeline: collect -> persist -> /api/boa
   );
 
   // Updated submission deadline creates verification history
-  const updated = await collect(identical, "2026-12-23T14:00", async (url) => {
-    if (url.includes("/api/")) return JSON.stringify({ hackathons: [listing] });
-    if (url === listing.url) return html2;
-    throw new Error("HTTP 503");
-  });
+  const updated = await collect(
+    identical,
+    "2026-12-25T10:00",
+    async (url) => {
+      if (url.includes("/api/")) return JSON.stringify({ hackathons: [listing] });
+      if (url === listing.url) return html2;
+      throw new Error("HTTP 503");
+    },
+    { nowMs: Date.parse("2026-12-25T10:00:00+05:30") },
+  );
   assert.ok(
     (updated.history || []).some(
       (h) => h.eventId === ev.id && h.field === "submission",
@@ -137,9 +152,14 @@ test("End-to-end automatic verification pipeline: collect -> persist -> /api/boa
   );
 
   // HTTP 503 preserves previous verified values & timestamps, sets TEMPORARILY_UNAVAILABLE
-  const failed = await collect(updated, "2026-12-23T16:00", async () => {
-    throw new Error("HTTP 503");
-  });
+  const failed = await collect(
+    updated,
+    "2026-12-26T10:00",
+    async () => {
+      throw new Error("HTTP 503");
+    },
+    { nowMs: Date.parse("2026-12-26T10:00:00+05:30") },
+  );
   assert.equal(failed.verification[ev.id].availability, "TEMPORARILY_UNAVAILABLE");
   assert.equal(
     failed.verification[ev.id].fields.submission.verifiedAt,
