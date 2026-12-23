@@ -245,6 +245,7 @@ export async function collect(
     "link",
     "start",
     "end",
+    "opens",
     "deadline",
     "time",
     "submission",
@@ -286,69 +287,86 @@ export async function collect(
     }
   }
   const discSource = getSource("devpost:discovery", "discovery");
-  const discStarted = Date.now();
-  const jobs = [1, nextPage];
-  discSource.attemptedCount = jobs.length;
-  const results = await Promise.allSettled(
-    jobs.map(async (page) => {
-      const response = JSON.parse(
-        await request(endpoint + (page === 1 ? "" : "?page=" + page)),
-      );
-      if (!Array.isArray(response?.hackathons)) {
-        throw new SyntaxError("Invalid discovery JSON format");
-      }
-      return response.hackathons.slice(0, 12) as Listing[];
-    }),
-  );
-  discSource.durationMs = Date.now() - discStarted;
-  // Valid response (even zero results!) counts as a successful discovery call.
-  const page1Ok = results[0].status === "fulfilled";
-  const page2Ok = results[1].status === "fulfilled";
-  report.discovery = page1Ok;
-  if (page1Ok) {
-    report.lastSuccessfulDiscoveryAt = now;
-    report.lastSuccessfulDiscoveryMs = nowMs;
-  }
-  for (const [k, res] of results.entries()) {
-    if (res.status === "rejected") {
-      failed(res.reason, discSource);
-      continue;
-    }
-    discSource.successfulCount++;
-    if (k === 1) {
-      // Only advance pagination when page 2 actually succeeded.
-      report.page = res.value.length === 0 ? 1 : nextPage;
-    }
-    for (const row of res.value) {
-      const e = candidate(row);
-      if (!e || Date.parse(now.slice(0, 10)) - Date.parse(e.end) > 86400000)
-        continue;
-      if (
-        events.has(canonical(e.link)) ||
-        known.some((v) => v.link === e.link) ||
-        duplicate([...queue, ...known], e) ||
-        queue.some((v) => v.link === e.link)
-      )
-        continue;
-      queue.push(e);
-    }
-  }
-  // If page 2 failed, keep previous page so it is retried next time.
-  if (!page2Ok && prev.page >= 2) report.page = prev.page;
-  if (discSource.failedCount === 0) {
+  const prevDisc = prevSources["devpost:discovery"];
+  const discFresh =
+    Boolean(prevDisc?.nextEligibleAt) &&
+    prevDisc!.consecutiveFailures === 0 &&
+    nowMs < prevDisc!.nextEligibleAt!;
+  let page1Ok = discFresh;
+  let page2Ok = discFresh;
+  if (discFresh) {
+    // Healthy fresh discovery source: skip refetching and preserve timestamps.
+    report.discovery = Boolean(prev.discovery);
+    report.lastSuccessfulDiscoveryAt = prev.lastSuccessfulDiscoveryAt;
+    report.lastSuccessfulDiscoveryMs = prev.lastSuccessfulDiscoveryMs;
+    discSource.lastSuccessAt = prevDisc?.lastSuccessAt;
+    discSource.nextEligibleAt = prevDisc?.nextEligibleAt;
     discSource.consecutiveFailures = 0;
-    discSource.lastSuccessAt = now;
-    discSource.nextEligibleAt = nowMs + FRESH_MS;
   } else {
-    discSource.consecutiveFailures =
-      (prevSources["devpost:discovery"]?.consecutiveFailures || 0) + 1;
-    discSource.nextEligibleAt =
-      nowMs +
-      computeBackoffMs(
-        discSource.consecutiveFailures,
-        discSource.lastFailureKind || "temporary",
-        maxRetryAfterMs || undefined,
-      );
+    const discStarted = Date.now();
+    const jobs = [1, nextPage];
+    discSource.attemptedCount = jobs.length;
+    const results = await Promise.allSettled(
+      jobs.map(async (page) => {
+        const response = JSON.parse(
+          await request(endpoint + (page === 1 ? "" : "?page=" + page)),
+        );
+        if (!Array.isArray(response?.hackathons)) {
+          throw new SyntaxError("Invalid discovery JSON format");
+        }
+        return response.hackathons.slice(0, 12) as Listing[];
+      }),
+    );
+    discSource.durationMs = Date.now() - discStarted;
+    // Valid response (even zero results!) counts as a successful discovery call.
+    page1Ok = results[0].status === "fulfilled";
+    page2Ok = results[1].status === "fulfilled";
+    report.discovery = page1Ok;
+    if (page1Ok) {
+      report.lastSuccessfulDiscoveryAt = now;
+      report.lastSuccessfulDiscoveryMs = nowMs;
+    }
+    for (const [k, res] of results.entries()) {
+      if (res.status === "rejected") {
+        failed(res.reason, discSource);
+        continue;
+      }
+      discSource.successfulCount++;
+      if (k === 1) {
+        // Only advance pagination when page 2 actually succeeded.
+        report.page = res.value.length === 0 ? 1 : nextPage;
+      }
+      for (const row of res.value) {
+        const e = candidate(row);
+        if (!e || Date.parse(now.slice(0, 10)) - Date.parse(e.end) > 86400000)
+          continue;
+        if (
+          events.has(canonical(e.link)) ||
+          known.some((v) => v.link === e.link) ||
+          duplicate([...queue, ...known], e) ||
+          queue.some((v) => v.link === e.link)
+        )
+          continue;
+        queue.push(e);
+      }
+    }
+    // If page 2 failed, keep previous page so it is retried next time.
+    if (!page2Ok && prev.page >= 2) report.page = prev.page;
+    if (discSource.failedCount === 0) {
+      discSource.consecutiveFailures = 0;
+      discSource.lastSuccessAt = now;
+      discSource.nextEligibleAt = nowMs + FRESH_MS;
+    } else {
+      discSource.consecutiveFailures =
+        (prevDisc?.consecutiveFailures || 0) + 1;
+      discSource.nextEligibleAt =
+        nowMs +
+        computeBackoffMs(
+          discSource.consecutiveFailures,
+          discSource.lastFailureKind || "temporary",
+          maxRetryAfterMs || undefined,
+        );
+    }
   }
   const fixed = known.filter(
     (e) =>
@@ -484,9 +502,15 @@ export async function collect(
         const authority: SourceAuthority =
           dp || df ? "AUTHORIZED_REGISTRATION_PLATFORM" : "OFFICIAL_ORGANIZER";
         const method = dp ? "devpost-html" : df ? "devfolio-schedule" : "organizer-html";
+        // Record evidence ONLY for fields actually extracted from this response
+        // (e.g. a Devfolio /schedule response must NOT refresh inherited prizes/team/fees).
+        const extractedFields: ReadonlyArray<(typeof verifiedFieldsList)[number]> =
+          df
+            ? ["opens", "deadline", "time", "start", "end", "registration"]
+            : verifiedFieldsList;
         const normalizedValues: Record<string, unknown> = {};
         const observedFields: string[] = [];
-        for (const fk of verifiedFieldsList) {
+        for (const fk of extractedFields) {
           const val = item[fk];
           if (val !== undefined && val !== null && String(val).trim() !== "") {
             normalizedValues[fk] = val;
@@ -513,7 +537,7 @@ export async function collect(
         });
         evRecord.evidence = addEvidence(evRecord.evidence, evidence);
         const mergedItem: Hack = { ...item };
-        for (const fk of verifiedFieldsList) {
+        for (const fk of extractedFields) {
           const rec = reconcileField({
             eventId: item.id,
             field: fk,

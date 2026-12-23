@@ -60,7 +60,9 @@ test("Scenario A: Discovery fails, 1 existing event verifies, rest fail -> PARTI
     { nowMs: baseMs + 3600_000 },
   );
   assert.equal(partial.report.status, "PARTIAL_SUCCESS");
-  assert.equal(partial.report.discovery, false);
+  // Phase 02B.3.2: discovery succeeded 1 hour earlier and stays fresh (12h),
+  // so it is NOT refetched during the retry pass.
+  assert.equal(partial.report.discovery, true);
   assert.equal(partial.report.verified, 1);
   assert.ok(partial.report.unavailable > 0);
   // Previous trusted listing preserved
@@ -127,9 +129,11 @@ test("Scenario C & H: Healthy source stays fresh while failed source gets backof
     },
     { nowMs: baseMs + 600_000 },
   );
+  // Phase 02B.3.2: healthy fresh devpost:discovery is skipped (consecutiveFailures stays 0)
+  // while failed devpost:verify escalates backoff (1 -> 2).
   assert.equal(
     second.report.sources?.["devpost:discovery"]?.consecutiveFailures,
-    1,
+    0,
   );
   assert.equal(
     second.report.sources?.["devpost:verify"]?.consecutiveFailures,

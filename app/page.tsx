@@ -626,6 +626,7 @@ export default function App() {
   const [board, setBoard] = useState<Board>(initial),
     owner = useRef(""),
     rev = useRef(-1),
+    sharedRev = useRef(-1),
     [ready, setReady] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -1046,6 +1047,7 @@ export default function App() {
         isAdmin?: boolean;
         board: Board;
         revision: number;
+        sharedRevision?: number;
         report?: Report;
         verificationSummary?: typeof verificationSummary;
       };
@@ -1062,6 +1064,9 @@ export default function App() {
       }
       setBoard(data.board);
       rev.current = data.revision;
+      if (typeof data.sharedRevision === "number") {
+        sharedRev.current = data.sharedRevision;
+      }
       setReady(true);
       setSelection([]);
     } catch {
@@ -1083,6 +1088,8 @@ export default function App() {
         body: JSON.stringify({
           owner: owner.current,
           revision: rev.current,
+          sharedRevision:
+            sharedRev.current >= 0 ? sharedRev.current : undefined,
           board: next,
         }),
       });

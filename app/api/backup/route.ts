@@ -331,6 +331,78 @@ export async function POST(req: Request) {
     return problem(409, "Workspace changed during restore. Please retry.");
   }
 
+  // Restore exported admin stores (chats & hub) when restoring an admin-scoped backup.
+  if (parsedBackup.scope === "admin" && admin) {
+    if (parsedBackup.chats && typeof parsedBackup.chats === "object") {
+      for (const [channel, msgs] of Object.entries(parsedBackup.chats)) {
+        if (!Array.isArray(msgs)) continue;
+        const chatKey = "chat:" + channel;
+        const [curChat] = await db
+          .select()
+          .from(boards)
+          .where(eq(boards.id, chatKey));
+        let nextMessages = msgs;
+        if (parsedReq.data.strategy === "merge" && curChat) {
+          try {
+            const existing = (JSON.parse(curChat.payload) as { messages?: unknown[] })
+              .messages;
+            if (Array.isArray(existing)) {
+              const seen = new Set(
+                existing.map((m) =>
+                  m && typeof m === "object" && "id" in m
+                    ? String((m as { id?: unknown }).id)
+                    : JSON.stringify(m),
+                ),
+              );
+              nextMessages = [
+                ...existing,
+                ...msgs.filter((m) => {
+                  const id =
+                    m && typeof m === "object" && "id" in m
+                      ? String((m as { id?: unknown }).id)
+                      : JSON.stringify(m);
+                  return !seen.has(id);
+                }),
+              ];
+            }
+          } catch {
+            nextMessages = msgs;
+          }
+        }
+        const chatPayload = JSON.stringify({ messages: nextMessages });
+        if (!curChat) {
+          await db
+            .insert(boards)
+            .values({ id: chatKey, revision: 1, payload: chatPayload })
+            .onConflictDoNothing();
+        } else {
+          await db
+            .update(boards)
+            .set({ revision: curChat.revision + 1, payload: chatPayload })
+            .where(eq(boards.id, chatKey));
+        }
+      }
+    }
+    if (parsedBackup.hub && typeof parsedBackup.hub === "object") {
+      const [curHub] = await db
+        .select()
+        .from(boards)
+        .where(eq(boards.id, "hub-v1"));
+      const hubPayload = JSON.stringify(parsedBackup.hub);
+      if (!curHub) {
+        await db
+          .insert(boards)
+          .values({ id: "hub-v1", revision: 1, payload: hubPayload })
+          .onConflictDoNothing();
+      } else if (parsedReq.data.strategy === "replace") {
+        await db
+          .update(boards)
+          .set({ revision: curHub.revision + 1, payload: hubPayload })
+          .where(eq(boards.id, "hub-v1"));
+      }
+    }
+  }
+
   return reply({
     mode: "apply",
     strategy: parsedReq.data.strategy,

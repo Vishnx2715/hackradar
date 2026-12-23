@@ -341,16 +341,28 @@ export function scoreMatch(
   const hasStrongAnchor = Boolean(
     exactUrl || sameProviderId || crossRef || (orgA && orgA === orgB),
   );
+  // A shared URL alone (e.g. a generic homepage) must NOT auto-merge unrelated names.
+  const compatibleName =
+    normalizeEventName(a.name) === normalizeEventName(b.name) ||
+    compactMatch ||
+    jac >= 0.5;
 
   let decision: MatchDecision;
-  if (exactUrl && !hardConflict) {
+  if (exactUrl && compatibleName && !hardConflict) {
     decision = "EXACT_MATCH";
     score = Math.max(score, 98);
   } else if (hardConflict) {
     decision = "DISTINCT_EVENT";
-  } else if (score >= MATCH_THRESHOLDS.highConfidence && hasStrongAnchor) {
+  } else if (
+    score >= MATCH_THRESHOLDS.highConfidence &&
+    hasStrongAnchor &&
+    compatibleName
+  ) {
     decision = "HIGH_CONFIDENCE_MATCH";
-  } else if (score >= MATCH_THRESHOLDS.possibleDuplicate) {
+  } else if (
+    score >= MATCH_THRESHOLDS.possibleDuplicate ||
+    (crossRef && compatibleName && !hardConflict)
+  ) {
     decision = "POSSIBLE_DUPLICATE";
   } else if (matchingSignals.length === 0) {
     decision = "INSUFFICIENT_EVIDENCE";
@@ -361,6 +373,7 @@ export function scoreMatch(
   const automaticMergeAllowed =
     !hardConflict &&
     hasStrongAnchor &&
+    compatibleName &&
     (decision === "EXACT_MATCH" || decision === "HIGH_CONFIDENCE_MATCH");
 
   return {
@@ -436,6 +449,7 @@ export function findDuplicateCandidates(
       for (let y = x + 1; y < list.length; y++) {
         const i = list[x];
         const j = list[y];
+        if (i === j || events[i].id === events[j].id) continue;
         const key = i < j ? `${i}:${j}` : `${j}:${i}`;
         if (seen.has(key)) continue;
         seen.add(key);

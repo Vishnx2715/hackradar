@@ -188,6 +188,8 @@ const stable = (value: unknown): string => {
 const reply = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
+const lastSharedByUser = new Map<string, number>();
+
 export async function GET(req: Request) {
   const user = await getSessionUser(req);
   if (!user) return unauthorizedResponse();
@@ -207,6 +209,7 @@ export async function GET(req: Request) {
       };
   const canSeeTeam = canAccessTeamData(ctx);
   const base = applyShared(raw, sharedRes.data, canSeeTeam);
+  lastSharedByUser.set(user.id, sharedRes.revision);
   const verificationSummary: Record<
     string,
     {
@@ -244,6 +247,29 @@ export async function GET(req: Request) {
         : ev;
     });
   }
+  // Apply approved canonical aliases so merged duplicates collapse to one listing on read.
+  const activeAliases = cache.aliases || {};
+  if (Object.keys(activeAliases).length > 0) {
+    const resolveId = (eid: string) => {
+      let cur = eid;
+      const seen = new Set<string>();
+      while (activeAliases[cur] && !seen.has(cur)) {
+        seen.add(cur);
+        cur = activeAliases[cur];
+      }
+      return cur;
+    };
+    const kept = new Set<string>();
+    mergedBoard.events = mergedBoard.events.filter((ev) => {
+      const canon = resolveId(ev.id);
+      if (canon !== ev.id && mergedBoard.events.some((x) => x.id === canon)) {
+        return false;
+      }
+      if (kept.has(canon)) return false;
+      kept.add(canon);
+      return true;
+    });
+  }
   return reply({
     owner: user.id,
     accountEmail: email,
@@ -252,6 +278,7 @@ export async function GET(req: Request) {
     isTeamMember: canSeeTeam,
     teamRole: ctx.teamRole,
     revision: row?.revision || 0,
+    sharedRevision: sharedRes.revision,
     board: mergedBoard,
     report: cache.report,
     verificationSummary,
@@ -520,17 +547,77 @@ export async function PUT(req: Request) {
   }
 
   if (canEditCatalog || canEditTeam) {
-    const prevShared = sharedRes.data;
+    const curSharedRes = await readShared();
+    const observedSharedRev =
+      typeof (input as { sharedRevision?: unknown }).sharedRevision === "number"
+        ? (input as { sharedRevision: number }).sharedRevision
+        : lastSharedByUser.get(user.id);
+    if (
+      typeof observedSharedRev === "number" &&
+      curSharedRes.revision !== observedSharedRev &&
+      ((canEditCatalog && (!sameEvents || !sameMuted)) ||
+        (canEditTeam && !sameMembers))
+    ) {
+      return reply(
+        {
+          error:
+            "Shared workspace was updated by another administrator. Reload before saving.",
+        },
+        409,
+      );
+    }
+    const prevShared = curSharedRes.data;
+    const baseById = new Map(
+      baseline.events.map((ev) => [ev.id, stripPersonal(ev)]),
+    );
+    const nextById = new Map(
+      result.data.events.map((ev) => [ev.id, stripPersonal(ev)]),
+    );
+    const curEvents = (prevShared?.events || baseline.events).slice();
+    let mergedEvents = curEvents;
+    if (canEditCatalog && !sameEvents) {
+      const patches = new Map<string, Record<string, unknown>>();
+      const added: typeof result.data.events = [];
+      const removed = new Set<string>();
+      for (const [eid, nextEv] of nextById) {
+        const prevEv = baseById.get(eid);
+        if (!prevEv) {
+          added.push(result.data.events.find((x) => x.id === eid)!);
+          continue;
+        }
+        const patch: Record<string, unknown> = {};
+        for (const k of Object.keys(nextEv) as Array<keyof typeof nextEv>) {
+          if (stable(nextEv[k]) !== stable(prevEv[k])) patch[k] = nextEv[k];
+        }
+        if (Object.keys(patch).length > 0) patches.set(eid, patch);
+      }
+      for (const eid of baseById.keys()) {
+        if (!nextById.has(eid)) removed.add(eid);
+      }
+      mergedEvents = curEvents
+        .filter((ev) => !removed.has(ev.id))
+        .map((ev) => {
+          const patch = patches.get(ev.id);
+          return patch
+            ? ({ ...ev, ...patch } as (typeof result.data.events)[number])
+            : ev;
+        });
+      for (const addEv of added) {
+        if (!mergedEvents.some((ev) => ev.id === addEv.id)) {
+          mergedEvents.unshift(addEv);
+        }
+      }
+    }
     const updatedShared: SharedWorkspace = {
-      events: canEditCatalog
-        ? result.data.events
-        : prevShared?.events || baseline.events,
-      muted: canEditCatalog
-        ? result.data.muted
-        : prevShared?.muted || baseline.muted,
-      members: canEditTeam
-        ? result.data.members
-        : prevShared?.members || [],
+      events: mergedEvents,
+      muted:
+        canEditCatalog && !sameMuted
+          ? result.data.muted
+          : prevShared?.muted || baseline.muted,
+      members:
+        canEditTeam && !sameMembers
+          ? result.data.members
+          : prevShared?.members || [],
     };
     const sharedSaved = await writeShared(updatedShared);
     if (!sharedSaved) {
@@ -542,6 +629,7 @@ export async function PUT(req: Request) {
         409,
       );
     }
+    lastSharedByUser.set(user.id, curSharedRes.revision + 1);
   }
 
   return reply({ revision: next.revision });

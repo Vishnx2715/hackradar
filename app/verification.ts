@@ -444,7 +444,8 @@ export function legacyVerificationRecord(
           : "PENDING_REVIEW"
         : "MISSING",
       checkedAt: event.checked || undefined,
-      lastSuccessfulVerificationAt: event.refreshed || event.checked || undefined,
+      // Legacy starter/unverified records carry no field-level verification evidence yet.
+      lastSuccessfulVerificationAt: undefined,
       freshnessStatus: event.refreshed
         ? "FRESH"
         : event.checked
