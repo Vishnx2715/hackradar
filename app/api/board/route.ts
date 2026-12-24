@@ -188,45 +188,6 @@ const stable = (value: unknown): string => {
 const reply = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
-const seenSharedKey = (userId: string) => "seen-shared:" + userId;
-
-async function readSeenShared(
-  db: ReturnType<typeof getDb>,
-  userId: string,
-): Promise<number | undefined> {
-  const [row] = await db
-    .select({ payload: boards.payload })
-    .from(boards)
-    .where(eq(boards.id, seenSharedKey(userId)));
-  if (!row) return undefined;
-  const n = Number(row.payload);
-  return Number.isFinite(n) ? n : undefined;
-}
-
-async function saveSeenShared(
-  db: ReturnType<typeof getDb>,
-  userId: string,
-  rev: number,
-) {
-  const id = seenSharedKey(userId);
-  const payload = String(rev);
-  const [existing] = await db
-    .select({ revision: boards.revision })
-    .from(boards)
-    .where(eq(boards.id, id));
-  if (!existing) {
-    await db
-      .insert(boards)
-      .values({ id, revision: 1, payload })
-      .onConflictDoNothing();
-  } else {
-    await db
-      .update(boards)
-      .set({ revision: existing.revision + 1, payload })
-      .where(eq(boards.id, id));
-  }
-}
-
 export async function GET(req: Request) {
   const user = await getSessionUser(req);
   if (!user) return unauthorizedResponse();
@@ -246,7 +207,6 @@ export async function GET(req: Request) {
       };
   const canSeeTeam = canAccessTeamData(ctx);
   const base = applyShared(raw, sharedRes.data, canSeeTeam);
-  await saveSeenShared(getDb(), user.id, sharedRes.revision);
   const verificationSummary: Record<
     string,
     {
@@ -731,7 +691,6 @@ export async function PUT(req: Request) {
   if ("conflict" in txOut) {
     return reply({ error: txOut.conflict }, 409);
   }
-  await saveSeenShared(db, user.id, txOut.sharedRevision);
   return reply({
     revision: txOut.revision,
     sharedRevision: txOut.sharedRevision,

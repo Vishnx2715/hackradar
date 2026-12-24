@@ -144,32 +144,97 @@ function parseIncomingBackup(raw: unknown): {
   return { version: 1, scope: "personal", board: upgrade(v1.data) };
 }
 
-function diffBoards(current: Board, incoming: Board) {
-  const curEvents = new Set(current.events.map((e) => e.id));
-  const curProjects = new Set(current.projects.map((p) => p.eventId));
-  const addEvents = incoming.events.filter((e) => !curEvents.has(e.id)).length;
-  const updateEvents = incoming.events.filter((e) => curEvents.has(e.id)).length;
-  const addProjects = incoming.projects.filter(
-    (p) => !curProjects.has(p.eventId),
-  ).length;
-  const updateProjects = incoming.projects.filter((p) =>
-    curProjects.has(p.eventId),
-  ).length;
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return "[" + value.map(stableJson).join(",") + "]";
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    return (
+      "{" +
+      Object.keys(obj)
+        .sort()
+        .filter((k) => obj[k] !== undefined)
+        .map((k) => JSON.stringify(k) + ":" + stableJson(obj[k]))
+        .join(",") +
+      "}"
+    );
+  }
+  return JSON.stringify(value);
+}
+
+function diffBoards(
+  current: Board,
+  incoming: Board,
+  strategy: "merge" | "replace" = "merge",
+  scope: "personal" | "admin" = "personal",
+) {
+  const curEventsMap = new Map(current.events.map((e) => [e.id, e]));
+  const incEventsMap = new Map(incoming.events.map((e) => [e.id, e]));
+  const curProjectsMap = new Map(current.projects.map((p) => [p.eventId, p]));
+  const incProjectsMap = new Map(incoming.projects.map((p) => [p.eventId, p]));
+
+  let addEvents = 0;
+  let updateEvents = 0;
+  let unchangedEvents = 0;
+  for (const [id, ev] of incEventsMap) {
+    const prev = curEventsMap.get(id);
+    if (!prev) addEvents++;
+    else if (stableJson(prev) === stableJson(ev)) unchangedEvents++;
+    else updateEvents++;
+  }
+  const removedEvents =
+    strategy === "replace"
+      ? [...curEventsMap.keys()].filter((id) => !incEventsMap.has(id)).length
+      : 0;
+
+  let addProjects = 0;
+  let updateProjects = 0;
+  let unchangedProjects = 0;
   const conflicts: string[] = [];
-  for (const p of incoming.projects) {
-    const existing = current.projects.find((x) => x.eventId === p.eventId);
-    if (existing && JSON.stringify(existing) !== JSON.stringify(p)) {
-      conflicts.push(`project:${p.eventId}`);
+  for (const [eid, p] of incProjectsMap) {
+    const prev = curProjectsMap.get(eid);
+    if (!prev) addProjects++;
+    else if (stableJson(prev) === stableJson(p)) unchangedProjects++;
+    else {
+      updateProjects++;
+      conflicts.push(`project:${eid}`);
     }
   }
+  const removedProjects =
+    strategy === "replace"
+      ? [...curProjectsMap.keys()].filter((id) => !incProjectsMap.has(id)).length
+      : 0;
+
   return {
     add: { events: addEvents, projects: addProjects },
     update: { events: updateEvents, projects: updateProjects },
-    skip: {
-      events: incoming.events.length - addEvents - updateEvents,
-    },
+    unchanged: { events: unchangedEvents, projects: unchangedProjects },
+    removed: { events: removedEvents, projects: removedProjects },
+    skip: { events: unchangedEvents },
+    exportOnly: scope === "personal" ? ["authorized_chats"] : ["shared_events"],
     conflicts,
   };
+}
+
+async function cleanupExpiredPreviews(db: ReturnType<typeof getDb>) {
+  const rows = await db
+    .select({ id: boards.id, payload: boards.payload })
+    .from(boards)
+    .where(like(boards.id, "backup-preview:%"));
+  const now = Date.now();
+  let removed = 0;
+  for (const r of rows) {
+    if (removed >= 25) break;
+    try {
+      const pv = JSON.parse(r.payload) as { expiresAt?: number };
+      if (!pv.expiresAt || pv.expiresAt <= now) {
+        await db.delete(boards).where(eq(boards.id, r.id));
+        removed++;
+      }
+    } catch {
+      await db.delete(boards).where(eq(boards.id, r.id));
+      removed++;
+    }
+  }
 }
 
 export async function GET(req: Request) {
@@ -316,9 +381,15 @@ export async function POST(req: Request) {
   const currentBoard = existingRow
     ? upgrade(JSON.parse(existingRow.payload))
     : initialCatalog();
-  const diff = diffBoards(currentBoard, parsedBackup.board);
+  const diff = diffBoards(
+    currentBoard,
+    parsedBackup.board,
+    parsedReq.data.strategy,
+    parsedBackup.scope,
+  );
 
   if (parsedReq.data.mode === "preview") {
+    await cleanupExpiredPreviews(db).catch(() => {});
     const storeRevisions =
       parsedBackup.scope === "admin" && admin
         ? await snapshotAdminStoreRevisions(db)
@@ -527,16 +598,24 @@ export async function POST(req: Request) {
             }
           }
           const chatPayload = JSON.stringify({ messages: nextMessages });
-          if (!curChat) {
-            await tx
-              .insert(boards)
-              .values({ id: chatKey, revision: 1, payload: chatPayload })
-              .onConflictDoNothing();
-          } else {
-            await tx
-              .update(boards)
-              .set({ revision: curChat.revision + 1, payload: chatPayload })
-              .where(eq(boards.id, chatKey));
+          const chatWrite = !curChat
+            ? await tx
+                .insert(boards)
+                .values({ id: chatKey, revision: 1, payload: chatPayload })
+                .onConflictDoNothing()
+                .returning({ r: boards.revision })
+            : await tx
+                .update(boards)
+                .set({ revision: curChat.revision + 1, payload: chatPayload })
+                .where(
+                  and(
+                    eq(boards.id, chatKey),
+                    eq(boards.revision, curChat.revision),
+                  ),
+                )
+                .returning({ r: boards.revision });
+          if (!chatWrite.length) {
+            throw new Error("RESTORE_CONFLICT");
           }
         }
       }
@@ -547,24 +626,42 @@ export async function POST(req: Request) {
           .where(eq(boards.id, "hub-v1"));
         const hubPayload = JSON.stringify(parsedBackup.hub);
         if (!curHub) {
-          await tx
+          const hubInsert = await tx
             .insert(boards)
             .values({ id: "hub-v1", revision: 1, payload: hubPayload })
-            .onConflictDoNothing();
+            .onConflictDoNothing()
+            .returning({ r: boards.revision });
+          if (!hubInsert.length) {
+            throw new Error("RESTORE_CONFLICT");
+          }
         } else if (parsedReq.data.strategy === "replace") {
-          await tx
+          const hubUpdate = await tx
             .update(boards)
             .set({ revision: curHub.revision + 1, payload: hubPayload })
-            .where(eq(boards.id, "hub-v1"));
+            .where(
+              and(eq(boards.id, "hub-v1"), eq(boards.revision, curHub.revision)),
+            )
+            .returning({ r: boards.revision });
+          if (!hubUpdate.length) {
+            throw new Error("RESTORE_CONFLICT");
+          }
         }
       }
     }
 
     return { revision: saved[0].r };
+  }).catch((err: unknown) => {
+    if (err instanceof Error && err.message === "RESTORE_CONFLICT") {
+      return {
+        conflict:
+          "Chat or hub records changed during restore. Run preview again before retrying.",
+      };
+    }
+    throw err;
   });
 
-  if ("conflict" in txResult && txResult.conflict) {
-    return problem(409, txResult.conflict);
+  if ("conflict" in txResult) {
+    return problem(409, txResult.conflict || "Restore conflict. Please retry.");
   }
 
   return reply({

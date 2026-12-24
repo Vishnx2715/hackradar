@@ -4186,6 +4186,8 @@ function Restore({
     diff: {
       add: { events: number; projects: number };
       update: { events: number; projects: number };
+      unchanged?: { events: number; projects: number };
+      removed?: { events: number; projects: number };
       skip: { events: number };
       conflicts: string[];
     };
@@ -4198,8 +4200,49 @@ function Restore({
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
   const [ok, setOk] = useState("");
+  const previewSeq = useRef(0);
+
+  async function runPreview(parsed: unknown, nextStrategy: "merge" | "replace") {
+    const seq = ++previewSeq.current;
+    setPreview(null);
+    setConfirmReplace(false);
+    setErr("");
+    setOk("");
+    setLoading(true);
+    try {
+      const res = await fetch("/api/backup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "preview",
+          strategy: nextStrategy,
+          backup: parsed,
+        }),
+      });
+      if (res.status === 401) {
+        window.location.replace("/login");
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as Preview & {
+        error?: string;
+      };
+      if (seq !== previewSeq.current) return;
+      if (!res.ok) {
+        setErr(data.error || "Could not preview backup.");
+        return;
+      }
+      setRawBackup(parsed);
+      setPreview(data);
+    } catch {
+      if (seq !== previewSeq.current) return;
+      setErr("Network error while previewing backup.");
+    } finally {
+      if (seq === previewSeq.current) setLoading(false);
+    }
+  }
 
   async function onFile(ev: React.ChangeEvent<HTMLInputElement>) {
+    previewSeq.current++;
     setRawBackup(undefined);
     setPreview(null);
     setErr("");
@@ -4218,35 +4261,7 @@ function Restore({
       setErr("Invalid JSON file.");
       return;
     }
-    setLoading(true);
-    try {
-      const res = await fetch("/api/backup", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mode: "preview",
-          strategy,
-          backup: parsed,
-        }),
-      });
-      if (res.status === 401) {
-        window.location.replace("/login");
-        return;
-      }
-      const data = (await res.json().catch(() => ({}))) as Preview & {
-        error?: string;
-      };
-      if (!res.ok) {
-        setErr(data.error || "Could not preview backup.");
-        return;
-      }
-      setRawBackup(parsed);
-      setPreview(data);
-    } catch {
-      setErr("Network error while previewing backup.");
-    } finally {
-      setLoading(false);
-    }
+    await runPreview(parsed, strategy);
   }
 
   async function applyRestore(ev: React.FormEvent) {
@@ -4318,7 +4333,17 @@ function Restore({
         )}
         {err && (
           <p role="alert" className="warning" style={{ margin: 0 }}>
-            {err}
+            {err}{" "}
+            {rawBackup !== undefined && (
+              <button
+                type="button"
+                className="link"
+                disabled={loading}
+                onClick={() => void runPreview(rawBackup, strategy)}
+              >
+                Retry preview
+              </button>
+            )}
           </p>
         )}
         {ok && (
@@ -4340,7 +4365,20 @@ function Restore({
                 Update: {preview.diff.update.events} events,{" "}
                 {preview.diff.update.projects} projects
               </span>
-              <span>Skipped: {preview.diff.skip.events}</span>
+              {preview.diff.unchanged && (
+                <span>
+                  Unchanged: {preview.diff.unchanged.events} events,{" "}
+                  {preview.diff.unchanged.projects} projects
+                </span>
+              )}
+              {preview.diff.removed &&
+                (preview.diff.removed.events > 0 ||
+                  preview.diff.removed.projects > 0) && (
+                  <span>
+                    Removed: {preview.diff.removed.events} events,{" "}
+                    {preview.diff.removed.projects} projects
+                  </span>
+                )}
               <span>Invalid: {preview.invalid.length}</span>
             </div>
             {preview.diff.conflicts.length > 0 && (
@@ -4355,8 +4393,12 @@ function Restore({
               <select
                 value={strategy}
                 onChange={(ev) => {
-                  setStrategy(ev.target.value as "merge" | "replace");
+                  const next = ev.target.value as "merge" | "replace";
+                  setStrategy(next);
                   setConfirmReplace(false);
+                  if (rawBackup !== undefined) {
+                    void runPreview(rawBackup, next);
+                  }
                 }}
               >
                 <option value="merge">Merge (default — keep unrelated data)</option>

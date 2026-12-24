@@ -9,7 +9,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test --test-concurrency=2 tests/tracker.test.mjs tests/catalog.test.ts tests/feeds.test.ts tests/security.test.mjs tests/phase02a.test.mjs tests/phase02b1.test.mjs tests/phase02b2.test.mjs tests/phase02b21.test.mjs tests/phase02b3.test.mjs tests/phase02b31.test.mjs tests/HackRadar-Audit.test.mjs tests/Phase02B32.test.mjs tests/phase02b33.test.mjs tests/Phase02B33-Audit.test.mjs",
+    "test": "node --import tsx --test --test-concurrency=2 tests/tracker.test.mjs tests/catalog.test.ts tests/feeds.test.ts tests/security.test.mjs tests/phase02a.test.mjs tests/phase02b1.test.mjs tests/phase02b2.test.mjs tests/phase02b21.test.mjs tests/phase02b3.test.mjs tests/phase02b31.test.mjs tests/HackRadar-Audit.test.mjs tests/Phase02B32.test.mjs tests/phase02b33.test.mjs tests/Phase02B33-Audit.test.mjs tests/phase02b34.test.mjs",
     "check": "npm run typecheck && npm run build && npm test",
     "dev": "npm run build && npm start",
     "start": "node scripts/local-invite.mjs && node --env-file=.env.local --import tsx scripts/local.mjs",
