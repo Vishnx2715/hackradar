@@ -1508,14 +1508,22 @@ export default function App() {
                   <RefreshCw className={syncing ? "spinning" : ""} />
                   {syncing
                     ? "Syncing"
-                    : syncError || (report?.attempt && !report.verified)
+                    : syncError ||
+                        (report?.attempt &&
+                          !report.verified &&
+                          !report.added &&
+                          !report.discovery)
                       ? "Check feed"
                       : "Feed activity"}
                 </button>
               </div>
             </section>
             {(syncError ||
-              (!syncing && report?.attempt && !report.verified)) && (
+              (!syncing &&
+                report?.attempt &&
+                !report.verified &&
+                !report.added &&
+                !report.discovery)) && (
               <button className="stale" onClick={() => show("discover")}>
                 <TriangleAlert />
                 {syncError ||
