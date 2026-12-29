@@ -11,6 +11,10 @@
   },
   "rewrites": [
     {
+      "source": "/api/auth/:action",
+      "destination": "/api/auth?action=:action"
+    },
+    {
       "source": "/login",
       "destination": "/index.html"
     }
