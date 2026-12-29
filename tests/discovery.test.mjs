@@ -291,13 +291,23 @@ test("validateSubmittedUrl blocks SSRF / malicious URLs and accepts valid public
   if (college.ok) assert.equal(college.sourceType, "official_page");
 });
 
-test("isTamilNaduEvent recognizes all Tamil Nadu districts and regional campuses", () => {
+test("isTamilNaduEvent recognizes all Tamil Nadu districts and rejects non-TN false positives", () => {
   assert.equal(isTamilNaduEvent({ city: "Dindigul" }), true);
   assert.equal(isTamilNaduEvent({ city: "Tirunelveli" }), true);
   assert.equal(isTamilNaduEvent({ city: "Tenkasi" }), true);
   assert.equal(isTamilNaduEvent({ venue: "KPRIET Campus" }), true);
+  assert.equal(isTamilNaduEvent({ organizer: "VIT Chennai", city: "Chennai" }), true);
+  assert.equal(isTamilNaduEvent({ organizer: "VIT Vellore", city: "Vellore" }), true);
+  assert.equal(isTamilNaduEvent({ venue: "SRM IST Ramapuram, Chennai" }), true);
   assert.equal(region({ ...blank, city: "Mayiladuthurai" }, "Tamil Nadu"), true);
+  // Regression cases: multi-campus universities & substrings must NEVER falsely match Tamil Nadu!
   assert.equal(region({ ...blank, city: "Bengaluru", country: "India" }, "Tamil Nadu"), false);
+  assert.equal(isTamilNaduEvent({ name: "UNBound 1.0", city: "Bhopal", venue: "VIT Bhopal University, Bhopal, Madhya Pradesh", organizer: "VIT Bhopal" }), false);
+  assert.equal(isTamilNaduEvent({ city: "Amaravati", venue: "SRM University AP, Andhra Pradesh", organizer: "SRM University AP" }), false);
+  assert.equal(isTamilNaduEvent({ city: "Sonipat", venue: "SRM University Delhi-NCR, Haryana", organizer: "SRM University" }), false);
+  assert.equal(isTamilNaduEvent({ city: "Jerusalem", venue: "Hebrew University" }), false);
+  assert.equal(isTamilNaduEvent({ name: "Strengthening Tech", city: "Mumbai", venue: "IIT Bombay" }), false);
+  assert.equal(isTamilNaduEvent({ name: "Eroded Systems CTF", city: "Pune" }), false);
 });
 
 test("collect() auto-inserts verified Unstop events, preserves muted URLs, prevents duplicates, and handles outages", async () => {
