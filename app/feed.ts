@@ -216,7 +216,7 @@ export async function collect(
 ): Promise<Cache> {
   const prev = previous.report;
   const nowMs = options.nowMs ?? Date.now();
-  const budgetMs = options.budgetMs ?? 20000;
+  const budgetMs = options.budgetMs ?? 32000;
   const maxConcurrency = Math.max(1, Math.min(options.maxConcurrency ?? 5, 10));
   const nextPage = prev.page < 2 || prev.page >= 60 ? 2 : prev.page + 1;
   const prevSources = prev.sources || {};
@@ -459,6 +459,142 @@ export async function collect(
   plan.push(...follow);
   const verified: Hack[] = [];
   const started = Date.now();
+  // Run fast multi-provider discovery FIRST so slow organizer/Devpost HTML checks can NEVER starve Unstop/Devfolio/KnowAFest/HackerEarth!
+  const multiPending: Hack[] = [];
+  if (runMultiProvider) {
+    const adapterTasks = (
+      [
+        { id: "unstop", run: () => discoverUnstop(multiReq, now, cursors.unstop) },
+        { id: "devfolio", run: () => discoverDevfolio(multiReq, now, cursors.devfolio) },
+        { id: "hackerearth", run: () => discoverHackerEarth(multiReq, now) },
+        { id: "knowafest", run: () => discoverKnowAFest(multiReq, now) },
+        { id: "mlh", run: () => discoverMLH(multiReq, now) },
+        { id: "hackindia", run: () => discoverHackIndia(multiReq, now) },
+        { id: "techsnap", run: () => discoverTechsnap(multiReq, now) },
+        { id: "eventnews", run: () => discoverEventNews(multiReq, now) },
+        { id: "hack2skill", run: () => discoverHack2skill(multiReq, now) },
+        { id: "reskilll", run: () => discoverReskilll(multiReq, now) },
+        { id: "hackquest", run: () => discoverHackQuest(multiReq, now) },
+        {
+          id: "brave_search",
+          run: () =>
+            discoverBraveSearch(
+              options.braveApiKey ?? process.env.BRAVE_SEARCH_API_KEY,
+              multiReq,
+              now,
+              "tn",
+            ),
+        },
+      ] satisfies Array<{ id: DiscoveryProviderId; run: () => Promise<ProviderBatchResult> }>
+    ).filter((t) => activeProviders.has(t.id));
+
+    const eligibleTasks = adapterTasks.filter((t) => {
+      const srcId = `${t.id}:discovery`;
+      const prevSrc = prevSources[srcId];
+      if (prevSrc?.nextEligibleAt && nowMs < prevSrc.nextEligibleAt) {
+        const s = getSource(srcId, "discovery");
+        s.deferredCount++;
+        s.lastSuccessAt = prevSrc.lastSuccessAt;
+        s.nextEligibleAt = prevSrc.nextEligibleAt;
+        s.consecutiveFailures = prevSrc.consecutiveFailures;
+        return false;
+      }
+      return true;
+    });
+
+    const settled = await Promise.allSettled(
+      eligibleTasks.map(async (task) => {
+        const t0 = Date.now();
+        const res = await task.run();
+        return { taskId: task.id, res, ms: Date.now() - t0 };
+      }),
+    );
+
+    const ingestDiscovered = (ev: DiscoveredEvent, src: SourceState) => {
+      const key = canonical(ev.hack.link);
+      if (mutedSet.has(key)) return;
+      if (ev.trustLevel === "pending_review") {
+        if (!events.has(key) && !known.some((k) => canonical(k.link) === key)) {
+          multiPending.push(ev.hack);
+        }
+        return;
+      }
+      const existing = events.get(key) || known.find((x) => canonical(x.link) === key);
+      if (existing) {
+        const updated: Hack = {
+          ...existing,
+          deadline: ev.hack.deadline || existing.deadline,
+          time: ev.hack.time || existing.time,
+          opens: ev.hack.opens || existing.opens,
+          start: ev.hack.start || existing.start,
+          end: ev.hack.end || existing.end,
+          registration: ev.hack.registration !== "Unknown" ? ev.hack.registration : existing.registration,
+          prizes: ev.hack.prizes || existing.prizes,
+          team: ev.hack.team || existing.team,
+          fees: ev.hack.fees || existing.fees,
+          organizer: ev.hack.organizer || existing.organizer,
+          providerId: existing.providerId || ev.hack.providerId,
+          sourceListingId: existing.sourceListingId || ev.hack.sourceListingId,
+          edition: existing.edition || ev.hack.edition,
+          officialUrl: existing.officialUrl || ev.hack.officialUrl,
+          lastVerifiedAt: now,
+          refreshed: now,
+        };
+        const regChg = detectDeadlineChange({
+          eventId: existing.id,
+          field: "deadline",
+          prevDate: existing.deadline,
+          prevTime: existing.time,
+          nextDate: updated.deadline,
+          nextTime: updated.time,
+          detectedAt: now,
+        });
+        if (regChg && !nextChanges.some((c) => c.changeId === regChg.changeId)) {
+          nextChanges.unshift(regChg);
+        }
+        events.set(key, updated);
+        return;
+      }
+      if (duplicate([...known, ...events.values()], ev.hack)) {
+        return;
+      }
+      events.set(key, ev.hack);
+      report.added++;
+      src.newEventCount++;
+      log(ev.hack.name, `Discovered via ${ev.providerId}`);
+    };
+
+    for (const s of settled) {
+      if (s.status !== "fulfilled") continue;
+      const { taskId, res, ms } = s.value;
+      const src = getSource(`${taskId}:discovery`, "discovery");
+      src.attemptedCount += Math.max(1, res.fetchedCount > 0 ? 1 : 1);
+      src.durationMs = ms;
+      cursors[taskId] = res.nextCursor;
+      if (res.error && res.events.length === 0) {
+        failed(new Error(res.error), src);
+        src.consecutiveFailures = (prevSources[src.sourceId]?.consecutiveFailures || 0) + 1;
+        src.nextEligibleAt =
+          nowMs +
+          computeBackoffMs(
+            src.consecutiveFailures,
+            src.lastFailureKind || "temporary",
+            maxRetryAfterMs || undefined,
+          );
+      } else {
+        src.successfulCount++;
+        src.consecutiveFailures = 0;
+        src.lastSuccessAt = now;
+        src.nextEligibleAt = nowMs + FRESH_MS;
+        if (res.error) {
+          failed(new Error(res.error), src);
+        }
+        for (const ev of res.events) {
+          ingestDiscovered(ev, src);
+        }
+      }
+    }
+  }
   async function next() {
     for (let job = plan.shift(); job; job = plan.shift()) {
       const e = job,
@@ -685,143 +821,6 @@ export async function collect(
     }
   }
   await Promise.all(Array.from({ length: maxConcurrency }, () => next()));
-  // Run multi-provider discovery adapters (Unstop, Devfolio, HackerEarth, aggregators, optional Brave Search).
-  const multiPending: Hack[] = [];
-  if (runMultiProvider && Date.now() - started < budgetMs) {
-    const adapterTasks = (
-      [
-        { id: "unstop", run: () => discoverUnstop(multiReq, now, cursors.unstop) },
-        { id: "devfolio", run: () => discoverDevfolio(multiReq, now, cursors.devfolio) },
-        { id: "hackerearth", run: () => discoverHackerEarth(multiReq, now) },
-        { id: "knowafest", run: () => discoverKnowAFest(multiReq, now) },
-        { id: "mlh", run: () => discoverMLH(multiReq, now) },
-        { id: "hackindia", run: () => discoverHackIndia(multiReq, now) },
-        { id: "techsnap", run: () => discoverTechsnap(multiReq, now) },
-        { id: "eventnews", run: () => discoverEventNews(multiReq, now) },
-        { id: "hack2skill", run: () => discoverHack2skill(multiReq, now) },
-        { id: "reskilll", run: () => discoverReskilll(multiReq, now) },
-        { id: "hackquest", run: () => discoverHackQuest(multiReq, now) },
-        {
-          id: "brave_search",
-          run: () =>
-            discoverBraveSearch(
-              options.braveApiKey ?? process.env.BRAVE_SEARCH_API_KEY,
-              multiReq,
-              now,
-              "tn",
-            ),
-        },
-      ] satisfies Array<{ id: DiscoveryProviderId; run: () => Promise<ProviderBatchResult> }>
-    ).filter((t) => activeProviders.has(t.id));
-
-    const eligibleTasks = adapterTasks.filter((t) => {
-      const srcId = `${t.id}:discovery`;
-      const prevSrc = prevSources[srcId];
-      if (prevSrc?.nextEligibleAt && nowMs < prevSrc.nextEligibleAt) {
-        const s = getSource(srcId, "discovery");
-        s.deferredCount++;
-        s.lastSuccessAt = prevSrc.lastSuccessAt;
-        s.nextEligibleAt = prevSrc.nextEligibleAt;
-        s.consecutiveFailures = prevSrc.consecutiveFailures;
-        return false;
-      }
-      return true;
-    });
-
-    const settled = await Promise.allSettled(
-      eligibleTasks.map(async (task) => {
-        const t0 = Date.now();
-        const res = await task.run();
-        return { taskId: task.id, res, ms: Date.now() - t0 };
-      }),
-    );
-
-    const ingestDiscovered = (ev: DiscoveredEvent, src: SourceState) => {
-      const key = canonical(ev.hack.link);
-      if (mutedSet.has(key)) return;
-      if (ev.trustLevel === "pending_review") {
-        if (!events.has(key) && !known.some((k) => canonical(k.link) === key)) {
-          multiPending.push(ev.hack);
-        }
-        return;
-      }
-      const existing = events.get(key) || known.find((x) => canonical(x.link) === key);
-      if (existing) {
-        // Update official fields on existing listing without losing user/personal state or edition identity.
-        const updated: Hack = {
-          ...existing,
-          deadline: ev.hack.deadline || existing.deadline,
-          time: ev.hack.time || existing.time,
-          opens: ev.hack.opens || existing.opens,
-          start: ev.hack.start || existing.start,
-          end: ev.hack.end || existing.end,
-          registration: ev.hack.registration !== "Unknown" ? ev.hack.registration : existing.registration,
-          prizes: ev.hack.prizes || existing.prizes,
-          team: ev.hack.team || existing.team,
-          organizer: ev.hack.organizer || existing.organizer,
-          providerId: existing.providerId || ev.hack.providerId,
-          sourceListingId: existing.sourceListingId || ev.hack.sourceListingId,
-          edition: existing.edition || ev.hack.edition,
-          officialUrl: existing.officialUrl || ev.hack.officialUrl,
-          lastVerifiedAt: now,
-          refreshed: now,
-        };
-        const regChg = detectDeadlineChange({
-          eventId: existing.id,
-          field: "deadline",
-          prevDate: existing.deadline,
-          prevTime: existing.time,
-          nextDate: updated.deadline,
-          nextTime: updated.time,
-          detectedAt: now,
-        });
-        if (regChg && !nextChanges.some((c) => c.changeId === regChg.changeId)) {
-          nextChanges.unshift(regChg);
-        }
-        events.set(key, updated);
-        return;
-      }
-      // Cross-provider duplicate guard before auto-inserting into shared events.
-      if (duplicate([...known, ...events.values()], ev.hack)) {
-        return;
-      }
-      events.set(key, ev.hack);
-      report.added++;
-      src.newEventCount++;
-      log(ev.hack.name, `Discovered via ${ev.providerId}`);
-    };
-
-    for (const s of settled) {
-      if (s.status !== "fulfilled") continue;
-      const { taskId, res, ms } = s.value;
-      const src = getSource(`${taskId}:discovery`, "discovery");
-      src.attemptedCount += Math.max(1, res.fetchedCount > 0 ? 1 : 1);
-      src.durationMs = ms;
-      cursors[taskId] = res.nextCursor;
-      if (res.error && res.events.length === 0) {
-        failed(new Error(res.error), src);
-        src.consecutiveFailures = (prevSources[src.sourceId]?.consecutiveFailures || 0) + 1;
-        src.nextEligibleAt =
-          nowMs +
-          computeBackoffMs(
-            src.consecutiveFailures,
-            src.lastFailureKind || "temporary",
-            maxRetryAfterMs || undefined,
-          );
-      } else {
-        src.successfulCount++;
-        src.consecutiveFailures = 0;
-        src.lastSuccessAt = now;
-        src.nextEligibleAt = nowMs + FRESH_MS;
-        if (res.error) {
-          failed(new Error(res.error), src);
-        }
-        for (const ev of res.events) {
-          ingestDiscovered(ev, src);
-        }
-      }
-    }
-  }
   for (const e of verified) {
     const key = canonical(e.link),
       old = events.get(key) || known.find((x) => canonical(x.link) === key);

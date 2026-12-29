@@ -507,8 +507,8 @@ export async function discoverUnstop(
   cursor?: ProviderCursor,
   options: { perPage?: number; maxPages?: number } = {},
 ): Promise<ProviderBatchResult> {
-  const perPage = Math.max(5, Math.min(options.perPage ?? 20, 30));
-  const maxPages = Math.max(1, Math.min(options.maxPages ?? 2, 4));
+  const perPage = Math.max(5, Math.min(options.perPage ?? 25, 30));
+  const maxPages = Math.max(1, Math.min(options.maxPages ?? 3, 4));
   const catIdx =
     typeof cursor?.categoryIndex === "number" &&
     cursor.categoryIndex >= 0 &&
