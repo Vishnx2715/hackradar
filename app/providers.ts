@@ -129,10 +129,18 @@ export function candidate(x: Listing) {
             : t,
     );
   const online = /^online$/i.test(location);
-  if (!online && /virtual|online|hybrid|tbd|to be announced/i.test(location))
-    return;
+  const hybrid = /hybrid/i.test(location);
+  const virtualLoose = !online && !hybrid && /virtual|online/i.test(location);
+  const tbd = /^(tbd|to be announced|tba)$/i.test(location);
+  const resolvedMode: Hack["mode"] = online || virtualLoose
+    ? "Online"
+    : hybrid
+      ? "Hybrid"
+      : tbd
+        ? "Unknown"
+        : "Offline";
   const parts = location.split(",").map((s) => s.trim());
-  const country = online
+  const country = online || virtualLoose
     ? "Global"
     : /\bIndia$/i.test(location)
       ? "India"
@@ -150,14 +158,17 @@ export function candidate(x: Listing) {
     id: "devpost-" + x.id,
     name: x.title.trim(),
     link: x.url.split("?")[0],
-    mode: online ? ("Online" as const) : ("Offline" as const),
+    mode: resolvedMode,
     country,
-    venue: location,
+    venue: tbd ? "" : location,
     city: parts.length > 1 ? parts[0] : "",
     registration:
       x.open_state === "open" ? ("Open" as const) : ("Upcoming" as const),
     themes: [...new Set(tags)],
     windowOnly: true,
+    providerId: "devpost",
+    sourceListingId: String(x.id),
+    officialUrl: x.url.split("?")[0],
   };
 }
 export function devpost(

@@ -2,9 +2,10 @@ import { jsonInput, problem } from "../../security.js";
 import { getSessionUser, unauthorizedResponse } from "../../auth.js";
 import { readCache, synchronize } from "../../sync.js";
 import { type Cache } from "../../feed.js";
+import { summarizeProviderHealth } from "../../discovery.js";
 
 const response = (
-  { report, events, verification, history }: Cache,
+  { report, events, verification, history, cursors, submissions }: Cache,
   result = "cached",
   eventId = "",
 ) => {
@@ -48,6 +49,13 @@ const response = (
       deferredCount: report.deferred || 0,
       durationMs: report.durationMs || 0,
       sources: report.sources || {},
+      cursors: cursors || {},
+      submissionsCount: (submissions || []).filter((s) => s.status === "PENDING_REVIEW").length,
+      providerHealth: summarizeProviderHealth(
+        report.sources,
+        cursors,
+        Boolean(process.env.BRAVE_SEARCH_API_KEY),
+      ),
       verificationSummary,
       ...(eventId
         ? {

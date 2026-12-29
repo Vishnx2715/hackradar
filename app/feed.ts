@@ -45,6 +45,26 @@ import {
   plain,
   type Listing,
 } from "./providers.js";
+import {
+  discoverBraveSearch,
+  discoverDevfolio,
+  discoverEventNews,
+  discoverHackerEarth,
+  discoverHack2skill,
+  discoverHackIndia,
+  discoverHackQuest,
+  discoverKnowAFest,
+  discoverMLH,
+  discoverReskilll,
+  discoverTechsnap,
+  discoverUnstop,
+  type DiscoveredEvent,
+  type DiscoveryProviderId,
+  type DiscoveryRequestFn,
+  type ProviderBatchResult,
+  type ProviderCursor,
+  type SubmittedOpportunity,
+} from "./discovery.js";
 
 export type SourceState = {
   sourceId: string;
@@ -64,10 +84,18 @@ export type SourceState = {
   durationMs: number;
 };
 
+export const MAX_CATALOG_EVENTS = 2500;
+
 export type CollectOptions = {
   budgetMs?: number;
   maxConcurrency?: number;
   nowMs?: number;
+  enableMultiProvider?: boolean;
+  providers?: DiscoveryProviderId[];
+  mutedUrls?: string[];
+  protectedEventIds?: string[];
+  braveApiKey?: string;
+  multiRequest?: DiscoveryRequestFn;
 };
 
 export type Report = {
@@ -109,6 +137,8 @@ export type Cache = {
   duplicateQueue?: DuplicateReviewItem[];
   blockedPairs?: string[];
   changes?: EventChangeRecord[];
+  cursors?: Record<string, ProviderCursor>;
+  submissions?: SubmittedOpportunity[];
 };
 export const emptyCache: Cache = {
   report: {
@@ -129,15 +159,27 @@ export const emptyCache: Cache = {
   offset: 0,
 };
 const endpoint = "https://devpost.com/api/hackathons";
-async function read(url: string) {
+async function read(
+  url: string,
+  init?: { method?: "GET" | "POST"; headers?: Record<string, string>; body?: string },
+) {
+  const isJson =
+    url.startsWith(endpoint) ||
+    init?.headers?.Accept === "application/json" ||
+    url.includes("unstop.com/api/") ||
+    url.includes("api.devfolio.co") ||
+    url.includes("hackerearth.com/chrome-extension/");
   const r = await fetch(url, {
+    method: init?.method || "GET",
     headers: {
-      Accept: url.startsWith(endpoint) ? "application/json" : "text/html",
+      Accept: isJson ? "application/json" : "text/html",
+      ...(init?.headers || {}),
     },
+    ...(init?.body ? { body: init.body } : {}),
     redirect: "manual",
-    signal: AbortSignal.timeout(5100),
+    signal: AbortSignal.timeout(5500),
   });
-  if (!r.ok || Number(r.headers.get("content-length")) > 2200000) {
+  if (!r.ok || Number(r.headers.get("content-length")) > 2500000) {
     const err = new Error("HTTP " + r.status) as Error & {
       retryAfterMs?: number;
     };
@@ -145,8 +187,8 @@ async function read(url: string) {
     if (retryAfter !== undefined) err.retryAfterMs = retryAfter;
     throw err;
   }
-  const body = await limitedText(r.body, 2200000);
-  if (!body || body.length > 2200000) throw Error("Source unavailable");
+  const body = await limitedText(r.body, 2500000);
+  if (!body || body.length > 2500000) throw Error("Source unavailable");
   return body;
 }
 const tracked = [
@@ -235,9 +277,36 @@ export async function collect(
   const merges: MergeRecord[] = [...(previous.merges || [])];
   const blockedPairs: string[] = [...(previous.blockedPairs || [])];
   const blockedSet = new Set(blockedPairs);
+  const mutedSet = new Set((options.mutedUrls || []).map((u) => canonical(u)));
+  const protectedSet = new Set(options.protectedEventIds || []);
+  const cursors: Record<string, ProviderCursor> = { ...(previous.cursors || {}) };
   const duplicateQueue: DuplicateReviewItem[] = [
     ...(previous.duplicateQueue || []),
   ];
+  const runMultiProvider =
+    options.enableMultiProvider === true ||
+    Array.isArray(options.providers) ||
+    request === read;
+  const activeProviders = new Set<DiscoveryProviderId>(
+    options.providers || [
+      "unstop",
+      "devfolio",
+      "hackerearth",
+      "knowafest",
+      "mlh",
+      "hackindia",
+      "techsnap",
+      "eventnews",
+      "hack2skill",
+      "reskilll",
+      "hackquest",
+      ...(options.braveApiKey || process.env.BRAVE_SEARCH_API_KEY
+        ? (["brave_search"] as DiscoveryProviderId[])
+        : []),
+    ],
+  );
+  const multiReq: DiscoveryRequestFn =
+    options.multiRequest || ((u, init) => (request === read ? read(u, init) : request(u)));
   const verifiedFieldsList = [
     "name",
     "mode",
@@ -616,12 +685,150 @@ export async function collect(
     }
   }
   await Promise.all(Array.from({ length: maxConcurrency }, () => next()));
+  // Run multi-provider discovery adapters (Unstop, Devfolio, HackerEarth, aggregators, optional Brave Search).
+  const multiPending: Hack[] = [];
+  if (runMultiProvider && Date.now() - started < budgetMs) {
+    const adapterTasks = (
+      [
+        { id: "unstop", run: () => discoverUnstop(multiReq, now, cursors.unstop) },
+        { id: "devfolio", run: () => discoverDevfolio(multiReq, now, cursors.devfolio) },
+        { id: "hackerearth", run: () => discoverHackerEarth(multiReq, now) },
+        { id: "knowafest", run: () => discoverKnowAFest(multiReq, now) },
+        { id: "mlh", run: () => discoverMLH(multiReq, now) },
+        { id: "hackindia", run: () => discoverHackIndia(multiReq, now) },
+        { id: "techsnap", run: () => discoverTechsnap(multiReq, now) },
+        { id: "eventnews", run: () => discoverEventNews(multiReq, now) },
+        { id: "hack2skill", run: () => discoverHack2skill(multiReq, now) },
+        { id: "reskilll", run: () => discoverReskilll(multiReq, now) },
+        { id: "hackquest", run: () => discoverHackQuest(multiReq, now) },
+        {
+          id: "brave_search",
+          run: () =>
+            discoverBraveSearch(
+              options.braveApiKey ?? process.env.BRAVE_SEARCH_API_KEY,
+              multiReq,
+              now,
+              "tn",
+            ),
+        },
+      ] satisfies Array<{ id: DiscoveryProviderId; run: () => Promise<ProviderBatchResult> }>
+    ).filter((t) => activeProviders.has(t.id));
+
+    const eligibleTasks = adapterTasks.filter((t) => {
+      const srcId = `${t.id}:discovery`;
+      const prevSrc = prevSources[srcId];
+      if (prevSrc?.nextEligibleAt && nowMs < prevSrc.nextEligibleAt) {
+        const s = getSource(srcId, "discovery");
+        s.deferredCount++;
+        s.lastSuccessAt = prevSrc.lastSuccessAt;
+        s.nextEligibleAt = prevSrc.nextEligibleAt;
+        s.consecutiveFailures = prevSrc.consecutiveFailures;
+        return false;
+      }
+      return true;
+    });
+
+    const settled = await Promise.allSettled(
+      eligibleTasks.map(async (task) => {
+        const t0 = Date.now();
+        const res = await task.run();
+        return { taskId: task.id, res, ms: Date.now() - t0 };
+      }),
+    );
+
+    const ingestDiscovered = (ev: DiscoveredEvent, src: SourceState) => {
+      const key = canonical(ev.hack.link);
+      if (mutedSet.has(key)) return;
+      if (ev.trustLevel === "pending_review") {
+        if (!events.has(key) && !known.some((k) => canonical(k.link) === key)) {
+          multiPending.push(ev.hack);
+        }
+        return;
+      }
+      const existing = events.get(key) || known.find((x) => canonical(x.link) === key);
+      if (existing) {
+        // Update official fields on existing listing without losing user/personal state or edition identity.
+        const updated: Hack = {
+          ...existing,
+          deadline: ev.hack.deadline || existing.deadline,
+          time: ev.hack.time || existing.time,
+          opens: ev.hack.opens || existing.opens,
+          start: ev.hack.start || existing.start,
+          end: ev.hack.end || existing.end,
+          registration: ev.hack.registration !== "Unknown" ? ev.hack.registration : existing.registration,
+          prizes: ev.hack.prizes || existing.prizes,
+          team: ev.hack.team || existing.team,
+          organizer: ev.hack.organizer || existing.organizer,
+          providerId: existing.providerId || ev.hack.providerId,
+          sourceListingId: existing.sourceListingId || ev.hack.sourceListingId,
+          edition: existing.edition || ev.hack.edition,
+          officialUrl: existing.officialUrl || ev.hack.officialUrl,
+          lastVerifiedAt: now,
+          refreshed: now,
+        };
+        const regChg = detectDeadlineChange({
+          eventId: existing.id,
+          field: "deadline",
+          prevDate: existing.deadline,
+          prevTime: existing.time,
+          nextDate: updated.deadline,
+          nextTime: updated.time,
+          detectedAt: now,
+        });
+        if (regChg && !nextChanges.some((c) => c.changeId === regChg.changeId)) {
+          nextChanges.unshift(regChg);
+        }
+        events.set(key, updated);
+        return;
+      }
+      // Cross-provider duplicate guard before auto-inserting into shared events.
+      if (duplicate([...known, ...events.values()], ev.hack)) {
+        return;
+      }
+      events.set(key, ev.hack);
+      report.added++;
+      src.newEventCount++;
+      log(ev.hack.name, `Discovered via ${ev.providerId}`);
+    };
+
+    for (const s of settled) {
+      if (s.status !== "fulfilled") continue;
+      const { taskId, res, ms } = s.value;
+      const src = getSource(`${taskId}:discovery`, "discovery");
+      src.attemptedCount += Math.max(1, res.fetchedCount > 0 ? 1 : 1);
+      src.durationMs = ms;
+      cursors[taskId] = res.nextCursor;
+      if (res.error && res.events.length === 0) {
+        failed(new Error(res.error), src);
+        src.consecutiveFailures = (prevSources[src.sourceId]?.consecutiveFailures || 0) + 1;
+        src.nextEligibleAt =
+          nowMs +
+          computeBackoffMs(
+            src.consecutiveFailures,
+            src.lastFailureKind || "temporary",
+            maxRetryAfterMs || undefined,
+          );
+      } else {
+        src.successfulCount++;
+        src.consecutiveFailures = 0;
+        src.lastSuccessAt = now;
+        src.nextEligibleAt = nowMs + FRESH_MS;
+        if (res.error) {
+          failed(new Error(res.error), src);
+        }
+        for (const ev of res.events) {
+          ingestDiscovered(ev, src);
+        }
+      }
+    }
+  }
   for (const e of verified) {
     const key = canonical(e.link),
       old = events.get(key) || known.find((x) => canonical(x.link) === key);
     if (!old) {
       if (
-        events.size >= 650 ||
+        events.size >= MAX_CATALOG_EVENTS ||
+        mutedSet.has(key) ||
         duplicate([...known, ...events.values()], e) ||
         [...events.values()].some((v) => v.id === e.id)
       )
@@ -662,6 +869,16 @@ export async function collect(
     events.set(key, e);
     report.verified++;
   }
+  // Safe retention when over MAX_CATALOG_EVENTS: prune oldest closed/expired unprotected events only.
+  if (events.size > MAX_CATALOG_EVENTS) {
+    const removable = [...events.entries()]
+      .filter(([, ev]) => !protectedSet.has(ev.id) && status(ev, now) === "Closed")
+      .sort((a, b) => (a[1].end || "").localeCompare(b[1].end || ""));
+    for (const [k] of removable) {
+      if (events.size <= MAX_CATALOG_EVENTS) break;
+      events.delete(k);
+    }
+  }
   // Multi-signal duplicate candidate scan across active catalog events.
   const allActive = [...events.values()];
   const candScan = findDuplicateCandidates(allActive, { blockedPairs: blockedSet });
@@ -689,7 +906,7 @@ export async function collect(
   }
   // Finalize per-source retry eligibility & failure counters.
   for (const src of Object.values(sources)) {
-    if (src.sourceId === "devpost:discovery") continue;
+    if (src.operationType === "discovery") continue;
     const prevSrc = prevSources[src.sourceId];
     if (src.attemptedCount === 0 && src.deferredCount > 0 && prevSrc?.nextEligibleAt && nowMs < prevSrc.nextEligibleAt) {
       // Source stayed on cooldown (no requests sent) — preserve its cooldown unchanged.
@@ -724,7 +941,12 @@ export async function collect(
   // Classify refresh outcome accurately — NEVER mark partial failure as global SUCCESS.
   const hasFailures = report.unavailable > 0;
   const hasDeferred = (report.deferred || 0) > 0;
-  const anySucceeded = page1Ok || page2Ok || report.verified > 0;
+  const anySucceeded =
+    page1Ok ||
+    page2Ok ||
+    report.verified > 0 ||
+    report.added > 0 ||
+    Object.values(sources).some((s) => s.operationType === "discovery" && s.successfulCount > 0);
   let refreshStatus: RefreshStatus;
   if (!hasFailures && !hasDeferred && anySucceeded) {
     refreshStatus = "SUCCESS";
@@ -764,14 +986,18 @@ export async function collect(
     duplicateQueue: duplicateQueue.slice(0, 100),
     blockedPairs: blockedPairs.slice(0, 200),
     changes: nextChanges.slice(0, 100),
+    cursors,
+    submissions: previous.submissions || [],
     pending: [
       ...new Map(
-        [...queue, ...(previous.pending || [])]
+        [...queue, ...multiPending, ...(previous.pending || [])]
           .filter(
-            (e) => !events.has(canonical(e.link)) && e.end >= now.slice(0, 10),
+            (e) =>
+              !events.has(canonical(e.link)) &&
+              (!e.end || e.end >= now.slice(0, 10)),
           )
           .map((e) => [e.link, e]),
       ).values(),
-    ].slice(0, 45),
+    ].slice(0, 120),
   };
 }

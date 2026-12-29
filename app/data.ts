@@ -60,6 +60,32 @@ const event = z.object({
   windowOnly: z.boolean().optional(),
   saved: z.boolean(),
   notes: long,
+  // Phase P2 identity & discovery metadata (all optional for full backward compatibility).
+  organizer: s.optional(),
+  providerId: s.optional(),
+  sourceListingId: s.optional(),
+  edition: s.optional(),
+  officialUrl: z
+    .string()
+    .trim()
+    .max(1000)
+    .refine(
+      (v) => !v || /^https?:\/\/\S+$/i.test(v),
+      "Use a valid http:// or https:// URL.",
+    )
+    .optional(),
+  discoveredAt: z.string().max(40).optional(),
+  lastVerifiedAt: z.string().max(40).optional(),
+  verificationStatus: z
+    .enum([
+      "VERIFIED",
+      "PARTIALLY_VERIFIED",
+      "PENDING_REVIEW",
+      "CONFLICTING",
+      "EXPIRED",
+      "CANCELLED",
+    ])
+    .optional(),
 });
 export const availabilities = [
   "Available",
@@ -399,47 +425,101 @@ export function hostCountries(e: Hack) {
     ),
   ];
 }
+// All 38 districts of Tamil Nadu plus common city/campus aliases.
+export const TAMIL_NADU_DISTRICTS = [
+  "ariyalur",
+  "chengalpattu",
+  "chennai",
+  "coimbatore",
+  "cuddalore",
+  "dharmapuri",
+  "dindigul",
+  "erode",
+  "kallakurichi",
+  "kancheepuram",
+  "kanchipuram",
+  "kanniyakumari",
+  "kanyakumari",
+  "karur",
+  "krishnagiri",
+  "madurai",
+  "mayiladuthurai",
+  "nagapattinam",
+  "namakkal",
+  "nilgiris",
+  "perambalur",
+  "pudukkottai",
+  "ramanathapuram",
+  "ranipet",
+  "salem",
+  "sivaganga",
+  "tenkasi",
+  "thanjavur",
+  "theni",
+  "thoothukudi",
+  "tiruchirappalli",
+  "tirunelveli",
+  "tirupattur",
+  "tiruppur",
+  "tiruvallur",
+  "tiruvannamalai",
+  "tiruvarur",
+  "vellore",
+  "viluppuram",
+  "villupuram",
+  "virudhunagar",
+] as const;
+
 const tnPlaces = [
   "tamil nadu",
   "tamilnadu",
-  "coimbatore",
-  "chennai",
-  "vellore",
-  "erode",
-  "salem",
-  "tiruppur",
+  ...TAMIL_NADU_DISTRICTS,
   "trichy",
-  "tiruchirappalli",
-  "madurai",
-  "thanjavur",
-  "hosur",
-  "kanchipuram",
-  "kancheepuram",
-  "tirunelveli",
-  "thoothukudi",
   "tuticorin",
   "nagercoil",
-  "karur",
-  "namakkal",
-  "dindigul",
-  "pudukkottai",
+  "hosur",
   "sivakasi",
   "kumbakonam",
   "pollachi",
-  "cuddalore",
-  "villupuram",
   "ambattur",
   "avadi",
   "kattankulathur",
   "srivilliputhur",
   "perundurai",
+  "ooty",
+  "kovai",
+  "nellai",
+  "tanjore",
+  "tambaram",
+  "kelambakkam",
+  "guindy",
+  "sholinganallur",
+  "potheri",
+  "karunya",
+  "psg",
+  "vit ",
+  "srm ",
+  "sathyabama",
+  "kpriet",
+  "simats",
+  "saveetha",
+  "panimalar",
+  "muthayammal",
+  "easwari",
+  "ssn ",
 ];
+export function isTamilNaduEvent(e: Partial<Hack>): boolean {
+  const place = [e.city, e.venue, e.country, e.organizer, e.name]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  return tnPlaces.some((p) => place.includes(p));
+}
 export function region(e: Hack, where: string) {
   if (!where) return true;
   const countries = hostCountries(e).map(normalize);
   if (where === "Tamil Nadu") {
-    const place = [e.city, e.venue, e.country].join(" ").toLowerCase();
-    return tnPlaces.some((p) => place.includes(p));
+    return isTamilNaduEvent(e);
   }
   if (where === "India") return countries.includes("india");
   return where === "International"

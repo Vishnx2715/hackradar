@@ -78,11 +78,85 @@ export function Switches({
 const sources = [
   ["Unstop", "https://unstop.com/hackathons"],
   ["Devfolio", "https://devfolio.co/hackathons"],
-  ["MLH", "https://www.mlh.com/seasons/2027/events"],
+  ["MLH", "https://mlh.io/seasons/2027/events"],
   ["Devpost", "https://devpost.com/hackathons"],
-  ["KnowAFest", "https://www.knowafest.com/"],
+  ["HackerEarth", "https://www.hackerearth.com/challenges/hackathon/"],
+  ["KnowAFest", "https://www.knowafest.com/explore/category/Hackathon"],
   ["HackIndia", "https://hackindia.xyz/"],
+  ["Reskilll", "https://reskilll.com/allhacks"],
+  ["HackQuest", "https://www.hackquest.io/hackathons"],
 ];
+function SubmitUrlBox() {
+  const [url, setUrl] = useState("");
+  const [title, setTitle] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!url.trim() || busy) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await fetch("/api/submissions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: url.trim(), title: title.trim() || undefined }),
+      });
+      const data = (await r.json().catch(() => ({}))) as { error?: string; submission?: { sourceType?: string } };
+      if (!r.ok) {
+        setMsg({ ok: false, text: data.error || "Could not submit URL." });
+      } else {
+        setUrl("");
+        setTitle("");
+        setMsg({
+          ok: true,
+          text:
+            data.submission?.sourceType === "social_post"
+              ? "Submitted to pending review (social posts require official verification)."
+              : "Submitted to the pending review queue.",
+        });
+      }
+    } catch {
+      setMsg({ ok: false, text: "Network error while submitting URL." });
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form onSubmit={submit} style={{ marginTop: 12, display: "grid", gap: 6 }}>
+      <h3 style={{ margin: 0 }}>Submit Event URL or Social Post</h3>
+      <small>
+        Found a hackathon on LinkedIn, Instagram, or a college site? Submit it for review.
+      </small>
+      <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+        <input
+          type="url"
+          required
+          placeholder="https://... (event or social post URL)"
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          style={{ flex: "1 1 200px" }}
+        />
+        <input
+          type="text"
+          placeholder="Event title (optional)"
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          maxLength={140}
+          style={{ flex: "1 1 140px" }}
+        />
+        <button type="submit" disabled={busy || !url.trim()}>
+          {busy ? "Submitting…" : "Submit"}
+        </button>
+      </div>
+      {msg && (
+        <small role={msg.ok ? "status" : "alert"} style={{ color: msg.ok ? "var(--ok, #22c55e)" : "var(--bad, #ef4444)" }}>
+          {msg.text}
+        </small>
+      )}
+    </form>
+  );
+}
 export function Discover({
   report,
   sync,
@@ -123,17 +197,19 @@ export function Discover({
   const statusHeadline = syncing
     ? "Checking official sources…"
     : error
-      ? "Using saved listings"
+      ? "Discovery could not check all sources · using saved listings"
       : r?.status === "SUCCESS"
         ? r.added > 0
-          ? "All scheduled checks completed."
-          : "No new hackathons found during completed checks."
+          ? `${r.added} new verified hackathon${r.added === 1 ? "" : "s"} added.`
+          : r.review > 0
+            ? `${r.review} new event${r.review === 1 ? "" : "s"} awaiting verification.`
+            : "No new hackathons found during completed checks."
         : r?.status === "PARTIAL_SUCCESS"
-          ? "Refresh partially completed. Some sources are unavailable."
+          ? "Discovery could not check all sources · partial results saved."
           : r?.status === "DEFERRED"
             ? "Some checks are pending and will retry when eligible."
             : r?.status === "FAILED"
-              ? "Showing previously verified listings."
+              ? "Discovery could not check all sources · showing previously verified listings."
               : !r?.verified
                 ? "Using saved listings"
                 : "Verified events update automatically";
@@ -222,11 +298,12 @@ export function Discover({
           cooldown.
         </p>
         <p>
-          Devfolio schedules and supported deadlines update automatically. Some
-          organizers publish only text or restrict access. Check their links
-          before applying. Submission dates and registration deadlines are
-          separate.
+          Devfolio schedules, Unstop, HackerEarth and Devpost listings update
+          automatically. Some organizers publish only text or restrict access.
+          Social media announcements always require official verification before
+          publishing. Submission dates and registration deadlines are separate.
         </p>
+        <SubmitUrlBox />
         {!!hidden.length && (
           <>
             <h3>Outside Events</h3>

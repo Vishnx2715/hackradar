@@ -1,0 +1,11 @@
+Event Name,Source Platform,City,Mode,Before (origin/main d831a85),After (hackradar-v2 live dry-run),Verification Status,Notes
+MechNova: New Year Edition,Unstop,Chennai (TN),Hybrid,MISSING (no Unstop discovery),DISCOVERED (unstop-1894842),VERIFIED,Free | 1-5 team | Deadline 2027-01-06 12:00 IST | Page 2 of Unstop open feed
+Flat Hack 605,Unstop,Noida,Offline,MISSING (no Unstop discovery),DISCOVERED (earlier live scan),VERIFIED,Auto-discovered via Unstop pagination
+Ti Forge 2.0,Unstop,Chennai (TN),Hybrid,MISSING (no Unstop discovery),DISCOVERED (earlier live scan),VERIFIED,Auto-discovered via Unstop pagination
+CodeStorm X – AI Cybersecurity Open Innovation Hackathon,Unstop,India,Online,MISSING (no Unstop discovery),DISCOVERED (earlier live scan),VERIFIED,Auto-discovered via Unstop pagination
+Algo15 – 24-Hour SDG Challenge (Software Edition),Unstop,Coimbatore (TN),Hybrid,MISSING (no Unstop discovery),DISCOVERED (earlier live scan),VERIFIED,Auto-discovered via Unstop pagination
+Hack Nexus 2027,Devfolio,Nagpur,Offline,MISSING (Devfolio verify-only),DISCOVERED (Devfolio API),VERIFIED,Auto-discovered via api.devfolio.co
+DAY ZERO 2027,Devfolio,India,Offline,MISSING (Devfolio verify-only),DISCOVERED (Devfolio API),VERIFIED,Auto-discovered via api.devfolio.co
+HackQuest 2K27 – National-Level Cybersecurity CTF Hackathon,KnowAFest,Tamil Nadu,Unknown,MISSING (KnowAFest link only),DISCOVERED (KnowAFest RSS),PARTIALLY_VERIFIED,Auto-discovered via knowafest.com/feed.xml
+Texus 2027,Devfolio,Chennai (TN),Hybrid,MISSING (Devfolio verify-only),DISCOVERED (Devfolio API),VERIFIED,Auto-discovered via api.devfolio.co
+TN Police Hackathon,LinkedIn/Official,Chennai (TN),Unknown,MISSING (no search/submission),SUBMITTABLE (/api/submissions),PENDING_REVIEW,Requires BRAVE_SEARCH_API_KEY or manual URL submission
